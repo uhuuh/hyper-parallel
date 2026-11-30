@@ -1,141 +1,105 @@
-# Optimization techniques by bottleneck
+# 按瓶颈选择优化技术
 
-> **Evidence provenance:** Mixed. General tuning practice, with measured
-> counterexamples from operator and postprocessing optimization in this repository.
-> See [evidence provenance](../SKILL.md#evidence-provenance).
+> **证据来源**　混合。包含通用调优实践，以及本仓库算子和后处理优化的实测反例。
+> 参见[证据来源](../SKILL.md#evidence-provenance)。
 
-Map the bottleneck identified by profiling or memory analysis to a tuning technique.
-**Obtain the breakdown before consulting the table.** Each technique has applicability
-conditions and counterexamples. Change one technique at a time and re-measure on the
-same node in consecutive runs.
+将性能分析或显存分析发现的瓶颈对应到适用的调优技术。**查表前先取得拆解结果。**
+每项技术都有适用条件和反例。每次只更改一种技术，在同一节点上连续复测。
 
-## Bottleneck categories
+## 瓶颈分类
 
-### Compute bottlenecks (high Cube, Vector, or FlashAttention share)
+### 计算瓶颈（Cube、Vector 或 FlashAttention 占比高）
 
-For attention launch fan-out across many independent short windows, batch
-equal-sized windows into one SDPA invocation. Confirm that each window keeps
-its original positions, causal policy, and output order. Validate outputs,
-input and weight gradients, and heterogeneous fallbacks. Use explicit
-sequence boundaries with a verified variable-length kernel for unequal
-windows. Measure end-to-end improvement after verifying the launch reduction.
+如果许多独立短窗口各自启动注意力内核，可把等长窗口合到一次 SDPA 调用中。
+确认每个窗口保留原有位置、因果策略及输出顺序。验证输出、输入梯度、权重梯度及异构输入的回退路径。
+不等长窗口应显式标明序列边界，并采用经验证的变长内核。确认内核启动次数减少后再测量端到端收益。
 
-For a hot square causal mask, compare explicit masking with the backend's
-implicit causal dispatch before replacing the kernel. Verify the actual
-shapes, scale, forward and backward paths. The plain implicit option requires
-one complete unpadded sequence per row and full causal attention, with a
-verified backend contract. Preserve padding, segment boundaries and local
-attention windows through a compatible mask or variable-length representation.
-Use a full numerical gate and an unprofiled same-workload repeat for retention.
+若方形因果掩码是热点，替换内核前，比较显式掩码和后端的隐式因果分发。
+验证实际形状、缩放及前后向路径。普通隐式模式要求每行恰好有一条完整、无 padding 的序列，
+使用完整因果注意力，并确认后端契约。用兼容掩码或变长表示保留 padding、片段边界和局部注意力窗口。
+是否保留取决于完整数值门禁和相同工作负载下关闭 profiler 的独立复测。
 
-| Technique | Applicable scenario | Counterexample or constraint |
+| 技术 | 适用场景 | 反例或约束 |
 |---|---|---|
-| Replace an operator chain with a fused implementation | Chains of small operators, fragmented postprocessing, or AI CPU fallback | Unsupported head counts, dtypes, or shapes cause per-call fallback and remove the benefit. See `fused-ops.md`. |
-| Use a TopK kernel for sorting | Ascending-order selection or selecting the first k elements | Integer ArgSort can fall back to AI CPU when no AI Core implementation exists. Sort FP32 keys and convert back where equivalent. |
-| Adjust dtype or layout | Unnecessary FP32 promotion or noncontiguous tensors | Do not reduce score precision without validation; changed tie ordering can exceed the tolerance. |
-| Remove synchronization and Host readbacks | `.item()`, `bool(x.any())`, and similar forced stream synchronization | Data-dependent Host checks synchronize the pipeline. A branch-free `where` expression is often preferable. |
+| 用融合实现替换算子链 | 大量小算子、零碎的后处理或 AI CPU 回退 | 不受支持的 head 数、数据类型或形状会逐次调用回退并抵消收益。参见 `fused-ops.md`。 |
+| 用 TopK 内核排序 | 升序选择或选取前 k 项 | 缺少 AI Core 实现时，整数 ArgSort 可能回退到 AI CPU。等价时按 FP32 键排序，再转换回来。 |
+| 调整数据类型或布局 | 不必要的 FP32 提升或非连续张量 | 降低分数精度前须验证，同分顺序变化可能超出容差。 |
+| 移除同步及主机读回 | `.item()`、`bool(x.any())` 等强制流同步操作 | 依赖数据的主机检查会同步流水线。通常可用无分支的 `where` 表达式。 |
 
-### Communication bottlenecks (high exposed TP, DP, EP, CP, or PP communication)
+### 通信瓶颈（暴露的 TP、DP、EP、CP 或 PP 通信占比高）
 
-| Technique | Applicable scenario | Counterexample or constraint |
+| 技术 | 适用场景 | 反例或约束 |
 |---|---|---|
-| Overlap computation and communication | Communication remains exposed or execution waits serially | Overlap requires additional buffers; assess the memory tradeoff. |
-| Change the parallel layout | Communication along one parallel dimension is disproportionately expensive | Parallel degrees affect memory and operator support. Re-measure under a consistent protocol. |
-| Fixed routing or EP scheduling | Imbalanced MoE routing or dispatch hotspots | Assess the tradeoff between load balance and numerical equivalence. |
-| Select the communication group or algorithm | All-to-All versus ring communication, Ulysses versus hybrid layouts | Results across different topologies are not directly comparable. Use consecutive runs on the same hardware. |
+| 计算与通信重叠 | 通信仍暴露在关键路径上，或执行串行等待 | 重叠需要额外缓冲区，需衡量显存成本。 |
+| 更改并行布局 | 某个并行维度的通信格外昂贵 | 并行度影响显存和算子支持。按同一口径复测。 |
+| 固定路由或 EP 调度 | MoE 路由负载不均或派发存在热点 | 衡量负载均衡与数值等价之间的取舍。 |
+| 选择通信组或算法 | All-to-All 与环形通信，Ulysses 与混合布局 | 不同拓扑的结果需分别比较。在相同硬件上连续运行。 |
 
-### Device-memory bottlenecks (peak capacity or OOM)
+### 设备显存瓶颈（峰值容量或 OOM）
 
-| Technique | Applicable scenario | Counterexample or constraint |
+| 技术 | 适用场景 | 反例或约束 |
 |---|---|---|
-| Full or selective activation recomputation | Large activation footprint with spare compute capacity | Selective activation checkpointing must not mutate cached tensors in place. CPU-only runs do not establish the device-memory benefit. |
-| Activation or parameter offload | Limited HBM with available Host bandwidth | Preserve `wait_load`/`wait_offload` ordering and stream synchronization. |
-| Row or block chunking | One operator creates oversized intermediate tensors | Too many chunks expose fixed overhead. Sweep the chunk size. |
-| Reuse outputs or use in-place operations cautiously | The affected tensor is known not to be cached | In-place mutation of a cached tensor is rejected by strict selective activation checkpointing checks. |
+| 完整或选择性激活重计算 | 激活占用较大且算力有余量 | 选择性激活检查点不能原地修改已缓存张量。需在目标设备上验证显存收益。 |
+| 激活或参数卸载 | HBM 受限但主机带宽可用 | 保留 `wait_load`/`wait_offload` 的次序和流同步。 |
+| 按行或按块切分 | 单算子产生过大的中间张量 | 块数过多会暴露固定开销。扫描块大小。 |
+| 复用输出或审慎使用原地操作 | 已知目标张量未被缓存 | 严格的选择性激活检查点会拒绝对缓存张量的原地修改。 |
 
-If the peak contains full-vocabulary logits or FP32 cross-entropy buffers,
-test the model family's supported chunked linear cross-entropy path. Preserve
-pre-shifted targets, ignored positions and global token weighting. Check the
-loss and gradients of hidden states and head weights at representative shapes.
-Log the peak allocation and complete-step throughput at fixed work first.
-Test reduced rematerialization at fixed work. Use a separate acceptance
-series when the reclaimed capacity enables a larger workload.
-If the peak comes from FP32 cross-entropy intermediates, first keep the full
-vocabulary projection and test token-wise blocks of the existing FP32 loss.
-Return the complete logits gradient to the original head backward so that the
-weight-gradient GEMM keeps its accumulation order. A fused loss kernel is
-another candidate. Test it with the actual logits shape and dtype, including
-representative low-loss targets, ignored positions, and the scaled upstream
-gradient. Hold target alignment, reduction and token normalization fixed.
-Compare gradients after the cast to the logits dtype and record peak workspace
-and separate forward/backward timings. Close scalar loss alone can hide
-gradient differences after rounding.
+若峰值包含全词表 logits 或 FP32 交叉熵缓冲区，测试该模型系列支持的分块线性交叉熵路径。
+保留已移位的目标、忽略位置和按全局 token 加权的方式。在代表性形状上检查 loss、隐藏状态及输出头权重的梯度。
+先在固定工作量下记录峰值分配和完整步吞吐，再用同样工作量测试减少重计算。
+回收的容量若用于扩大工作负载，应建立独立验收序列。
 
-Before testing a smaller loss tile, calculate which tensors are live at the
-same time from the local shard shape and storage dtypes. Include the complete
-logits gradient returned to the head and any layout or collective buffers
-that overlap the loss tile. Compare that estimate with capacity after optimizer
-state initialization, then measure full-step memory on the target runtime. Compare
-the source and candidate on the same inputs and run an independent performance
-benchmark. Record workspace savings separately from step speed. Exercising a
-longer context establishes capacity for that workload and requires its own
-qualification before use as an accepted result.
+若峰值来自 FP32 交叉熵中间量，先保留完整词表投影，对现有 FP32 loss 按 token 分块。
+将完整的 logits 梯度交回原有输出头反向，以保留权重梯度 GEMM 的累加顺序。
+融合损失内核也可以作为候选。按实际 logits 形状和数据类型测试，覆盖典型低 loss 目标、忽略位置及缩放后的上游梯度。
+保持目标对齐、归约和 token 归一化不变。比较转换回 logits 数据类型后的梯度，记录峰值工作区和独立的前后向耗时。
+标量 loss 相近时仍要检查舍入后的梯度差异。
 
-After a memory-saving head change, test reduced replay at the same physical
-microbatch shape. The allocation peak can move from the output head to saved
-decoder activations. If the new replay policy exceeds capacity, record the
-first failing operator, phase, request size, and allocated and reserved
-memory. Keep the last validated policy and use that evidence to choose the
-next allocation to investigate.
+尝试更小的 loss 分块前，根据本地分片形状和存储数据类型计算同时存活的张量。
+计入返回给输出头的完整 logits 梯度，以及与 loss 分块同时占用的布局或集合通信缓冲区。
+将估算值与优化器状态初始化后的可用容量比较，再在目标运行时测量完整步显存。
+源版本和候选使用相同输入对比，另行运行独立性能基准。分别记录工作区节省和单步提速。
+运行更长上下文可证明该工作负载具备运行容量，作为已验收结果前仍需完成相应验证。
 
-### Device-idle or optimizer bottlenecks
+输出头改动节省显存后，在相同物理微批量形状下测试减少重计算。
+分配峰值可能从输出头转移到保留的解码器激活。若新重计算策略超出容量，
+记录首个失败的算子、阶段、请求大小、已分配显存与已预留显存。
+保留上一个经验证的策略，用新证据确定下一处应调查的分配。
 
-| Technique | Applicable scenario | Counterexample or constraint |
+### 设备空闲或优化器瓶颈
+
+| 技术 | 适用场景 | 反例或约束 |
 |---|---|---|
-| Optimizer-state offload | Optimizer states dominate device memory | Include Host transfer costs during the update phase. |
-| Improve scheduling or Host dispatch | High device-idle (`Free`) share or launch gaps | Use profiling to distinguish Host dispatch delays from waits. |
+| 卸载优化器状态 | 优化器状态占据大量显存 | 将更新阶段的主机传输成本计入。 |
+| 改善调度或主机分发 | 设备空闲（`Free`）占比高或存在启动间隙 | 用性能分析区分主机分发延迟与等待。 |
 
-### Input-pipeline stalls
+### 输入流水线停顿
 
-If stalls align with batch acquisition, measure exposed wait at the trainer's
-consumer boundary by update and rank. Check whether CPU decoding, tokenization,
-or collation limits the producer before increasing data-loader worker count.
-Compare worker count and prefetch depth at fixed model, packing, and workload.
-Track Host memory, multiprocessing overhead, and the slowest consumer ranks.
-Check the ordered input tensors, labels, and packed geometry at the trainer
-boundary. Confirm throughput on matching unprofiled windows. On two equivalent
-nodes, run both variants on each node and reverse their order across nodes to
-check whether the result survives node and run-order effects.
+若停顿与取批时间吻合，在训练器的消费边界按更新步和 rank 测量暴露等待。
+增加数据加载器 worker 数量前，检查生产端是否受 CPU 解码、分词或批整理（collation）限制。
+在模型、打包策略和工作负载固定时，对比 worker 数量与预取深度。
+跟踪主机内存、多进程开销及最慢的消费 rank。在训练器边界检查有序输入张量、标签与打包几何。
+在匹配且禁用 profiler 的窗口上确认吞吐。在两台等价节点上分别运行两个变体，并在两台节点上采用相反的运行顺序，
+检查收益能否排除节点和运行顺序的影响。
 
-Verify that the model-specific training loop actually uses the configured
-prefetcher. Time iterator wait separately from position construction and device
-transfer. When a rank-local loader reads ahead, checkpoint the consumed batch's
-cursor and preserve the collective sequence of distributed loaders.
+确认模型专属训练循环实际使用了配置的预取器。将迭代器等待、位置构造和设备传输分开计时。
+rank 本地加载器提前读取时，在检查点记录已消费批次的游标，并保持分布式加载器的集合操作次序。
 
-After prefetch reduces iterator wait, profile batch preparation on the training
-thread. For packed multimodal inputs, repeated segment geometry can make
-position construction a cache candidate. Check the pinned model implementation
-for every input that affects positions, such as modality order, grid dimensions,
-padding, and packed segment boundaries. Bound the cache, reuse only immutable
-outputs, and use the original path for unsupported layouts. Compare cached
-positions directly against recomputed tensors during the correctness gate.
-Measure end-to-end benefit on representative input geometry and record the
-cache hit rate when comparing workloads.
+预取减少迭代器等待后，分析训练线程上的批准备。
+对于打包的多模态输入，片段几何反复出现时，可以考虑缓存位置构造结果。
+检查锁定的模型实现，列出影响位置的所有输入，包括模态顺序、网格尺寸、padding 和打包片段边界。
+限制缓存容量，仅复用不可变输出。不受支持的布局使用原路径。
+正确性门禁中直接比较缓存位置和重新计算的张量。
+用有代表性的输入几何测量端到端收益，并在比较工作负载时记录缓存命中率。
 
-## Automated tuning
+## 自动调优
 
-Use the `autoresearch` skill for bounded experiments when the candidate space requires
-systematic exploration. Declare the target files, benchmark command, and correctness
-gate. Record each candidate as `keep`, `discard`, or `crash` with an audit trail.
-This is suitable for operator or postprocessing changes with a bounded code surface,
-a deterministic gate, and a machine-readable metric.
+需要系统探索候选空间时，使用 `autoresearch` Skill 开展有界实验。
+声明目标文件、基准命令和正确性门禁。每个候选记为 `keep`、`discard` 或 `crash`，并附审计记录。
+适用于改动范围有限、具备确定性门禁及机器可读指标的算子或后处理变更。
 
-## Experiment discipline
+## 实验规范
 
-- Change one technique at a time and use consecutive runs on the same node.
-  A/B comparisons across time periods or resource pools are invalid.
-- Check the mechanism before implementation. Estimate the targeted bottleneck's
-  fraction of step time and the maximum possible gain. Investigate the measurement
-  when the claimed improvement is inconsistent with this bound.
-- Check negative results carefully. Confirm the candidate path actually executed
-  using positive evidence before concluding that the technique is ineffective.
+- 每次只更改一种技术，在同一节点连续运行。跨时段或跨资源池的 A/B 结果无效。
+- 实施前核查机制。估算目标瓶颈占单步时间的比例和最大可能收益。声称的收益超出上限时，先排查测量。
+- 审慎解读负面结果。得出技术无效的结论前，使用正向证据确认候选路径确实执行。

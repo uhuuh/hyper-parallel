@@ -1,101 +1,51 @@
-# Training RSI protocol
+<a id="training-rsi-protocol"></a>
+# 训练 RSI 协议
 
-**Source layer** · Field lessons from training bring-up and post-run
-ablations. The procedure applies across models. Measure the size of each
-effect on the current workload.
+**来源层级** · 来自模型训练适配与跑通、以及运行后消融实验的实战经验。本流程适用于不同模型；各项因素的影响大小，应在当前工作负载上实际测量。
 
-## Performance-driven optimization
+<a id="performance-driven-optimization"></a>
+## 性能驱动的优化
 
-When the task prioritizes end-to-end training performance, use the
-[MFU Riser performance policy](../../mfu-riser/references/contracts.md#performance-policy)
-with declared screening and acceptance gates.
+当任务优先关注端到端训练性能时，使用 [MFU Riser 性能策略](../../mfu-riser/references/contracts.md#performance-policy)，并声明筛选门禁和验收门禁。
 
-- Audit model FLOPs using the active model architecture and actual sequence
-  lengths. Use a simplified PaLM estimate when it agrees with the reference
-  calculation within the declared tolerance. Include the accounting convention,
-  MFU, HFU evidence coverage, effective tokens/s/device, and optimization costs
-  in the report. See [utilization conventions](mfu-targets.md).
-- For a low baseline, first verify the measurement and size the target gap.
-  Use the [MFU Riser planner](../../mfu-riser/references/planner.md) to rank exposed
-  bottlenecks and consider equivalent module replacements, operator fusion,
-  communication scheduling, and parallel layout changes. A threshold such as
-  10% is a task-specific trigger for this investigation.
-- Prioritize framework execution, pipeline scheduling, compatible high-performance
-  module/kernel reuse, and computation-communication overlap. Escalate to hardware
-  counters and custom kernel tuning when current-workload evidence shows a plateau
-  in those opportunities, not when MFU crosses a universal threshold. Follow
-  [hierarchical performance diagnosis](hierarchical-performance-diagnosis.md).
-- Preserve model depth, width, expert count, logical Top-K, required token
-  work, and training semantics. Tune execution settings such as parallel layout,
-  activation lifetime, prefetch, and optimizer implementation within that scope.
-  Place tunable execution settings in the candidate source/configuration and
-  place fixed task constraints in the workload.
-- If the task permits sequence length, batch, or accumulation changes, measure
-  a [linked capacity series](../../mfu-riser/references/contracts.md#linked-series)
-  for each selected workload. Check supported lengths, peak memory, and gradient
-  normalization. Carry forward the task's capacity requirements. Treat a memory
-  reserve used for baseline planning as a constraint only if the task requires it.
+- 根据实际使用的模型架构和真实序列长度审核模型 FLOPs。当简化的 PaLM 估算与参考计算的差异处于声明的容差内时，可以使用该估算。报告中应包含计算口径、MFU、HFU 证据覆盖范围、每设备有效 tokens/s，以及优化成本。参见[利用率口径](mfu-targets.md)。
+- 当基线较低时，先核实测量，再量化与目标的差距。使用 [MFU Riser 规划指南](../../mfu-riser/references/planner.md)对关键路径上暴露的瓶颈排序，并考虑等价模块替换、算子融合、通信调度和并行布局调整。诸如 10% 的阈值，应作为特定任务触发该调查的条件。
+- 优先考虑框架执行、流水线调度、兼容的高性能模块或内核复用，以及计算与通信重叠。当当前工作负载的证据表明这些方向的收益进入平台期时，再深入硬件计数器和自定义内核调优；不要以 MFU 跨过某个通用阈值作为升级调查层次的依据。遵循[分层性能诊断](hierarchical-performance-diagnosis.md)。
+- 保持模型深度、宽度、专家数量、逻辑 Top-K、要求完成的 token 工作量及训练语义。在此范围内调节并行布局、激活生命周期、预取和优化器实现等执行设置。可调执行设置放入候选源码或配置，固定任务约束放入工作负载定义。
+- 如果任务允许调整序列长度、batch 或梯度累积，为每个选定工作负载测量一个[关联容量实验系列](../../mfu-riser/references/contracts.md#linked-series)。检查支持的长度、峰值显存和梯度归一化，并延续任务的容量要求。只有任务明确要求时，才将基线规划时预留的显存视为约束。
 
-When a material correctness or performance defect appears, follow the
-[failure repair procedure](failure-repair.md). Preserve the original failing
-workload, localize and repair its cause, and replay it without diagnostic probes.
-A reduced workload or disabled path is a diagnostic, not evidence that the defect
-is fixed. Verify logical initialization identity before cross-layout numerical
-comparisons and audit every accumulated microbatch, not just optimizer updates.
+出现实质性的正确性或性能缺陷时，遵循[故障修复流程](failure-repair.md)。保留原始失败工作负载，定位并修复原因，然后在不带诊断探针的情况下重跑。缩小工作负载或禁用执行路径属于诊断手段，不能作为缺陷已修复的证据。跨布局数值比较前，验证逻辑初始化状态一致；审核每一个参与累积的 microbatch，而不只是优化器更新。
 
-## Freeze the trial
+<a id="freeze-the-trial"></a>
+## 固定实验条件
 
-- Freeze the first passing independent adaptation as B2. Keep the accepted
-  optimization A on its lineage and record the parent and candidate commits.
-  When an independent reference B1 is available, declare the B2 improvement
-  target and the B1-level performance target separately. Fix the budget and
-  report each result and the remaining gap when the run ends.
-- Fix the workload, hardware, routing, timed instrumentation, metric formula,
-  per-device peak, warmup, and measurement window before comparison. Check
-  process and device occupancy immediately before launch and confirm release
-  afterward. Invalidate the affected measurement when there is contention.
-- Keep a blind run's reference implementation, resolved recipes, and prior
-  solutions out of its readable inputs. Score the frozen endpoint before
-  unblinding. Record any later ablation as diagnosis.
+- 将第一个通过验证的独立适配版本固定为 B2。已接受的优化版本 A 保持在其版本演进链上，并记录父提交和候选提交。如果存在独立参考 B1，分别声明相对 B2 的改进目标，以及达到 B1 水平的性能目标。固定预算，并在运行结束时分别报告结果及剩余差距。
+- 比较前固定工作负载、硬件、路由、计时所用的插桩、指标公式、单设备峰值算力、预热和测量窗口。启动前立即检查进程和设备占用，结束后确认资源释放。若存在资源争用，则受影响的测量无效。
+- 盲测运行的可读输入中，不得包含参考实现、已解析的 Recipe 或既有解决方案。在揭盲前，对固定的最终版本评分。后续消融实验单独记录为诊断。
 
-## Separate correctness from performance
+<a id="separate-correctness-from-performance"></a>
+## 分离正确性与性能测量
 
-Run two windows on the same committed candidate. Use a correctness window
-with the necessary input hashes, scalar checks, and tensor probes. Use a
-performance window with matched instrumentation across candidates and
-baselines. Prefer lightweight markers that verify the intended path was
-engaged. Measure validation overhead separately when it matters.
+对同一个已提交候选运行两个窗口。正确性窗口包含必要的输入哈希、标量检查和张量探针；性能窗口则保证候选与基线使用一致的插桩。优先使用轻量标记验证预期执行路径确实生效。验证开销会影响判断时，应单独测量。
 
-If input fingerprinting dominates validation, measure its transfer and
-serialization separately. For pure data parallelism the Trainer's
-[InputIdentityRecorder](../../../../hyper_parallel/tools/model_integration/tensor_probes.py)
-hashes field values on their owning ranks and exchanges the component digests.
-Context-sharded fields retain their logical tensor reconstruction. Validate the
-expected rank and microbatch coverage and compare the complete fingerprints
-and numerical trajectory when introducing a recorder optimization.
+如果输入指纹计算占据主要验证时间，分别测量其传输和序列化开销。对于纯数据并行，Trainer 的 [InputIdentityRecorder](../../../../hyper_parallel/tools/model_integration/tensor_probes.py) 在字段所属 rank 上计算字段值的哈希，并交换各组成部分的摘要。沿上下文维度分片的字段仍保留逻辑张量重建流程。引入记录器优化时，要验证预期的 rank 和 microbatch 覆盖范围，并比较完整指纹与数值轨迹。
 
-Freeze the effective native execution mode as well as the requested configuration:
-extension and operator-package digests, reduction determinism, and plan-selection
-overrides can change the arithmetic path without changing the model commit. If
-correctness and performance use different modes, declare and validate both; see
-[native dispatch repeatability](failure-repair.md#verify-repeatability-through-native-dispatch).
+除了请求的配置，还要固定实际生效的原生执行模式：扩展与算子包摘要、归约确定性和执行计划选择覆盖项，都可能在模型提交不变的情况下改变算术执行路径。如果正确性与性能使用不同模式，必须声明并验证两者；参见[原生分发的可重复性](failure-repair.md#verify-repeatability-through-native-dispatch)。
 
-Choose the gate before running a candidate:
+在运行候选前选择门禁：
 
-| Change | Correctness evidence |
+| 修改类型 | 正确性证据 |
 |---|---|
-| Scheduling or equivalent implementation | Matched inputs and the declared numerical equivalence gate |
-| Fused or different-precision kernels | Local parity and a full-model check against predeclared tolerances |
-| Training policy such as optimizer, routing, or data semantics | A separately approved training-quality protocol with matched evaluation inputs and budget |
+| 调度或等价实现 | 一致的输入，以及声明的数值等价性门禁 |
+| 融合内核或不同精度的内核 | 局部一致性验证，以及按照预先声明容差执行的完整模型检查 |
+| 优化器、路由、数据语义等训练策略 | 单独获得批准的训练质量验证协议，使用一致的评估输入和预算 |
 
-Treat fixed expert routing as a performance diagnostic. Use native routing
-for training-quality acceptance. A benchmark with a changed routing, data, or
-instrumentation policy has its own comparison series.
+固定专家路由应视为性能诊断手段。训练质量验收使用原生路由。改变路由、数据或插桩策略的 benchmark，应建立独立的比较系列。
 
-## Structured training receipts
+<a id="structured-training-receipts"></a>
+## 结构化训练执行凭据
 
-After scaffolding a fresh autoresearch run, add the following contract to
-`run.json` and set separate `gate_cmd` and `benchmark_cmd` argv lists.
+初始化新的 autoresearch 运行目录后，将以下协议加入 `run.json`，并将 `gate_cmd` 和 `benchmark_cmd` 分别设置为独立的 argv 列表。
 
 ```json
 {
@@ -107,61 +57,27 @@ After scaffolding a fresh autoresearch run, add the following contract to
 }
 ```
 
-Derive the series ID from the frozen data, shape, hardware and topology, and
-the declared routing and measurement settings for both phases. Each wrapper
-checks its resolved phase settings against that declaration before launch and
-reports the series ID. The gate checks baseline self-consistency when recording
-the baseline and candidate correctness on subsequent iterations.
-Each step count includes warmup and counts completed optimizer updates.
-Use a short screen separately. A candidate enters the retained trajectory after
-the full gate and benchmark. Independently remeasure the frozen final candidate
-for acceptance and record those measurements separately from candidate selection.
+根据固定的数据、形状、硬件、拓扑，以及两个阶段声明的路由与测量设置，生成实验系列 ID。每个包装脚本在启动前检查实际解析出的阶段设置是否与声明一致，并报告该系列 ID。记录基线时，门禁检查基线自身的一致性；后续迭代则检查候选的正确性。
 
-The wrapper emits exactly one final line with `RSI_TRAINING_RECEIPT`, a space
-and a JSON object, including on failure when it can report one.
+每个阶段的步数包含预热，并以已完成的优化器更新次数计数。短筛选应单独进行。候选只有通过完整门禁和 benchmark 后，才能进入保留版本的演进轨迹。验收时对固定的最终候选进行独立复测，并将这些测量与候选选择时的测量分开记录。
+
+包装脚本应在结尾输出且只输出一条凭据行，由 `RSI_TRAINING_RECEIPT`、一个空格和一个 JSON 对象组成。失败时，只要能够报告，也应输出该行。
 
 ```text
 RSI_TRAINING_RECEIPT {"workload_id":"sha256:replace-with-workload-digest","phase":"gate","status":"numerical_mismatch","completed_steps":17,"engaged":true,"first_error_step":18}
 ```
 
-- `phase` is `gate` or `benchmark`. Set `engaged` from evidence that the
-  intended path ran. A successful invocation reports `passed`, the exact
-  planned number of completed steps, positive engagement and exit code zero.
-  The benchmark also emits its normal metric line.
-- Use `oom`, `numerical_mismatch`, `incomplete`, `cleanup_failed`,
-  `contention`, `futile` or `error` for a known terminal failure.
-  Include `first_error_step` and `allocation_retries` when observed.
-- A futility watcher checks progress before signalling the process group.
-  Once the window is complete, let the wrapper finish collecting evidence and
-  releasing resources. If cleanup fails, record that separately from an
-  incomplete window. A `futile` receipt at or beyond the final step is rejected.
+- `phase` 为 `gate` 或 `benchmark`。`engaged` 应根据预期路径实际运行的证据设置。成功调用应报告 `passed`、与计划完全一致的完成步数、路径生效状态为真，并以退出码零结束。benchmark 还应输出其正常的指标行。
+- 已知的终止失败使用 `oom`、`numerical_mismatch`、`incomplete`、`cleanup_failed`、`contention`、`futile` 或 `error`。观察到相应信息时，包含 `first_error_step` 和 `allocation_retries`。
+- 无效进展监控器（futility watcher）在向进程组发送信号前检查进度。窗口完成后，应让包装脚本完成证据采集和资源释放。清理失败应与窗口未完成分别记录。若 `futile` 凭据的完成步数达到或超过最后一步，则该凭据会被拒绝。
 
-The loop records job duration, exit code, window completion and failure class
-in `candidates.jsonl` for the baseline and subsequent candidates. It requires
-a passing baseline before iteration, freezes the contract for the series and
-applies the same receipt checks to noise reruns. Legacy run directories can
-continue using the existing marker protocol.
+循环在 `candidates.jsonl` 中记录基线及后续候选的任务耗时、退出码、窗口完成情况和失败类别。开始迭代前必须有通过的基线；实验系列的协议会被固定；噪声确认重跑也执行相同的凭据检查。旧版运行目录可以继续使用已有的标记协议。
 
-## Carry evidence across iterations
+<a id="carry-evidence-across-iterations"></a>
+## 在迭代之间传递证据
 
-Treat [acceptance learning](acceptance-learning.md) as a required deliverable of
-every RSI task, without waiting for another user request. Use the
-[automatic consolidation workflow](../../autoresearch/references/experience-consolidation.md):
-default to acceptance-time consolidation, or use continuous consolidation when
-the user selects it. Reconcile all results,
-not only retained improvements. Distinguish procedures from implemented Harness
-checks, and do not promote unverified suggestions into measured guidance.
+将[验收经验沉淀](acceptance-learning.md)视为每个 RSI 任务的必需交付物，不要等待用户再次提出要求。使用[自动沉淀流程](../../autoresearch/references/experience-consolidation.md)：默认在验收时集中沉淀；用户选择时，也可持续沉淀。复盘所有结果，而不只是保留的改进。区分操作规程和已经实现的实验框架检查，不要把未经验证的建议提升为经过测量验证的指导。
 
-- Record which path ran, the first failing phase or step, the assertion or
-  error, and the gate and performance windows. For an operator that passes
-  local parity but fails while reading offloaded state, isolate the observer
-  from the training path before reassessing the operator.
-- Preserve deferred candidates with their dependency scopes in the
-  [autoresearch ledger](../../autoresearch/SKILL.md#candidate-receipts-and-retries).
-  Prefetch can be within noise on a slow configuration and become measurable
-  after a compute or optimizer change. Re-measure it against the new parent
-  when the declared scope is kept.
-- When two changes may interact, measure each from the same parent and then
-  measure their combination. Report single-change deltas separately from
-  cumulative alignment deltas. Keep correctness and engagement gates on
-  every candidate.
+- 记录实际运行路径、最早失败的阶段或步骤、断言或错误，以及门禁窗口和性能窗口。如果某个算子通过了局部一致性检查，却在读取卸载状态时失败，应先将观测逻辑与训练路径隔离，再重新评估算子。
+- 在 [autoresearch 台账](../../autoresearch/SKILL.md#candidate-receipts-and-retries)中保留暂缓候选及其依赖范围。预取在慢配置上的收益可能处于噪声范围内，但在计算或优化器改变后变得可测。在保留其声明适用范围的条件下，以新的父版本为基准重新测量该候选。
+- 当两个修改可能相互影响时，从同一个父版本分别测量两者，再测量其组合。分别报告单项修改的差值与累计对齐后的差值。每个候选都必须保留正确性和路径生效门禁。

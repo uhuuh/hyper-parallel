@@ -12,16 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""Estimate the executed-but-not-model work behind `hfu_extra_tflops_per_step`.
+"""估算 `hfu_extra_tflops_per_step` 所需的模型之外实际执行的工作量。
 
     extra_flops.py --spec SPEC.json [--out OUT.json] [--markdown]
 
-The spec lists the work a training step executes that the PaLM model-FLOPs
-convention does not count: Muon Newton-Schulz iterations, router fix-up
-matmuls, selective recompute, or a share measured directly by profiling.
-Every term must declare a `source`; a term without one is refused, because an
-extra-work term with no derivation is not evidence. See
-`references/optimizer-overhead.md` for the formulas and the spec fields.
+规范列出训练步中未计入 PaLM 模型 FLOPs 的工作量，包括 Muon Newton–Schulz 迭代、
+路由修正矩阵乘法、选择性重计算，以及用性能分析直接测得的工作量。
+每项必须声明 `source`，以便核查推导。公式和规范字段见
+`references/optimizer-overhead.md`。
 """
 
 from __future__ import annotations
@@ -35,28 +33,27 @@ TFLOP = 1e12
 
 
 class ExtraFlopsError(Exception):
-    """Raised when a spec is malformed, incomplete, or physically impossible."""
+    """规范格式错误、缺少信息或不符合物理约束时抛出。"""
 
 
 def newton_schulz_flops(rows: int, cols: int, steps: int) -> float:
-    """Return the matmul FLOPs of `steps` Newton-Schulz iterations.
+    """返回 `steps` 次 Newton–Schulz 迭代的矩阵乘法 FLOPs。
 
-    Each iteration is three matmuls on the tall-thin form of the matrix
-    (implementations transpose so that m <= n): ``A = X Xᵀ`` costs 2·m²·n,
-    ``A A`` costs 2·m³, and ``B X`` costs 2·m²·n, with m = min(rows, cols)
-    and n = max(rows, cols). Element-wise scaling and the norm are O(mn) and
-    are deliberately not counted.
+    必要时先转置矩阵以满足 m <= n，其中 m = min(rows, cols)，n = max(rows, cols)。
+    每次迭代进行三次矩阵乘法，``A = X Xᵀ`` 的成本为 2·m²·n，
+    ``A A`` 为 2·m³，``B X`` 为 2·m²·n。逐元素缩放和范数的成本为 O(mn)，
+    从本估算中排除。
 
     Args:
-        rows: First dimension of the gradient matrix.
-        cols: Second dimension of the gradient matrix.
-        steps: Number of Newton-Schulz iterations per optimizer step.
+        rows: 梯度矩阵的第一个维度。
+        cols: 梯度矩阵的第二个维度。
+        steps: 每个优化器步的 Newton–Schulz 迭代次数。
 
     Returns:
-        FLOPs for one optimizer step on this matrix.
+        该矩阵在一个优化器步内的 FLOPs。
 
     Raises:
-        ExtraFlopsError: If a dimension or the step count is not positive.
+        ExtraFlopsError: 矩阵维度或迭代次数非正时抛出。
     """
     if min(rows, cols) <= 0 or steps <= 0:
         raise ExtraFlopsError(
@@ -171,18 +168,17 @@ def _evaluate_term(term, base_dir: Path) -> dict:
 
 
 def estimate(spec: dict, base_dir: Path) -> dict:
-    """Aggregate a spec's terms into one per-device, per-step TFLOPs figure.
+    """汇总规范中的各项，得到每个设备每步的 TFLOPs。
 
     Args:
-        spec: Parsed spec object (schema `perf-playbook/extra-flops/v1`).
-        base_dir: Directory that relative `shapes_file` paths resolve against.
+        spec: 已解析的规范对象，模式为 `perf-playbook/extra-flops/v1`。
+        base_dir: 解析 `shapes_file` 相对路径时使用的基准目录。
 
     Returns:
-        A result object with the per-term breakdown, the total, and the
-        config line to paste into `training.mfu`.
+        结果对象，包含逐项明细、总量和可粘贴到 `training.mfu` 的配置行。
 
     Raises:
-        ExtraFlopsError: If the spec or any term is malformed.
+        ExtraFlopsError: 规范或其中任一项格式错误时抛出。
     """
     if not isinstance(spec, dict):
         raise ExtraFlopsError("spec must be a JSON object")
@@ -202,15 +198,15 @@ def estimate(spec: dict, base_dir: Path) -> dict:
 
 
 def render_markdown(result: dict) -> str:
-    """Render the result as a derivation block for the tuning summary."""
-    lines = ["| term | kind | shard | TFLOPs/step | source |", "|---|---|---|---|---|"]
+    """将结果渲染成可用于调优总结的推导块。"""
+    lines = ["| 项目 | 类型 | 分片数 | TFLOPs/step | 来源 |", "|---|---|---|---|---|"]
     for detail in result["terms"]:
         lines.append(
             f"| {detail['name']} | {detail['kind']} | {detail['shard_devices']} "
             f"| {detail['tflops_per_step']:.6g} | {detail['source']} |")
     lines.append("")
-    lines.append(f"**Extra executed work:** {result['total_tflops_per_step']:.6g} "
-                 "TFLOPs per step per device")
+    lines.append(f"**实际执行的额外计算量**　{result['total_tflops_per_step']:.6g} "
+                 "TFLOPs/步/设备")
     lines.append("")
     lines.append("```yaml")
     lines.append(f"    {result['config_line']}")
@@ -219,11 +215,11 @@ def render_markdown(result: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Entry point: read a spec, print the total, optionally write artifacts."""
-    parser = argparse.ArgumentParser(description="Estimate extra executed work per step.")
-    parser.add_argument("--spec", required=True, help=f"spec JSON (schema {SPEC_SCHEMA})")
-    parser.add_argument("--out", help="write the result JSON here")
-    parser.add_argument("--markdown", action="store_true", help="also print a derivation block")
+    """读取规范并输出总量，按需写出产物。"""
+    parser = argparse.ArgumentParser(description="估算每步实际执行的额外计算量。")
+    parser.add_argument("--spec", required=True, help=f"规范 JSON，模式为 {SPEC_SCHEMA}")
+    parser.add_argument("--out", help="结果 JSON 的输出路径")
+    parser.add_argument("--markdown", action="store_true", help="同时输出推导块")
     args = parser.parse_args(argv)
 
     spec_path = Path(args.spec).resolve()

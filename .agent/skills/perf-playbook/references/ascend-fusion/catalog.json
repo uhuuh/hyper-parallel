@@ -15,7 +15,7 @@
       "content_url": "https://www.hiascend.com/doc_center/source/zh/Pytorch/700/apiref/apilist/ptaoplist_000156.html",
       "status": "candidate_requires_runtime_verification",
       "training_support": "documented_training",
-      "review_note": "Documented for training only. Verify masks, scale, dropout, layout, variable lengths, and backward. Do not substitute inference FlashAttention."
+      "review_note": "文档仅面向训练。验证掩码、缩放、dropout、布局、变长序列及反向。训练使用训练版 FlashAttention。 Documented for training only. Verify masks, scale, dropout, layout, variable lengths, and backward. Do not substitute inference FlashAttention."
     },
     {
       "id": "rms-norm",
@@ -32,7 +32,7 @@
       "content_url": "https://www.hiascend.com/doc_center/source/zh/Pytorch/700/apiref/apilist/ptaoplist_000139.html",
       "status": "candidate_requires_runtime_verification",
       "training_support": "backward_intermediate_documented",
-      "review_note": "Preserve epsilon, normalization dimensions, and gamma dtype. The documented outputs include backward intermediates; validate actual autograd behavior independently."
+      "review_note": "保留 epsilon、归一化维度和 gamma 的数据类型。文档列出的输出含反向中间量，实际 autograd 行为需独立验证。 Preserve epsilon, normalization dimensions, and gamma dtype. The documented outputs include backward intermediates; validate actual autograd behavior independently."
     },
     {
       "id": "swiglu",
@@ -48,7 +48,7 @@
       "content_url": "https://www.hiascend.com/doc_center/source/zh/Pytorch/700/apiref/apilist/ptaoplist_000143.html",
       "status": "candidate_requires_runtime_verification",
       "training_support": "requires_backward_verification",
-      "review_note": "The selected dimension must be divisible by 2, and the input must be contiguous and nonempty. Verify gate/up ordering and backward."
+      "review_note": "所选维度必须能被 2 整除，输入必须连续且非空。验证 gate/up 顺序及反向。 The selected dimension must be divisible by 2, and the input must be contiguous and nonempty. Verify gate/up ordering and backward."
     },
     {
       "id": "rotary",
@@ -64,7 +64,7 @@
       "content_url": "https://www.hiascend.com/doc_center/source/zh/Pytorch/700/apiref/apilist/ptaoplist_000141.html",
       "status": "candidate_requires_runtime_verification",
       "training_support": "training_constraints_documented",
-      "review_note": "Verify half/interleaved layout and cos/sin gradients. The documentation notes that training may retain inputs and increase device memory."
+      "review_note": "验证分半或交错布局及 cos/sin 梯度。文档指出，训练可能保留输入并增加显存占用。 Verify half/interleaved layout and cos/sin gradients. The documentation notes that training may retain inputs and increase device memory."
     },
     {
       "id": "grouped-matmul",
@@ -80,7 +80,7 @@
       "content_url": "https://www.hiascend.com/doc_center/source/zh/Pytorch/700/apiref/apilist/ptaoplist_000160.html",
       "status": "candidate_requires_runtime_verification",
       "training_support": "inference_only_in_cached_version",
-      "review_note": "The cached documentation explicitly restricts this interface to inference. Training integration requires a matching training/backward implementation and independent validation."
+      "review_note": "缓存的文档明确限制该接口仅用于推理。用于训练时，需要匹配的训练和反向实现，并独立验证。 The cached documentation explicitly restricts this interface to inference. Training integration requires a matching training/backward implementation and independent validation."
     },
     {
       "id": "moe-init-routing",
@@ -96,7 +96,7 @@
       "content_url": "https://www.hiascend.com/doc_center/source/zh/Pytorch/700/apiref/apilist/ptaoplist_000169.html",
       "status": "candidate_requires_runtime_verification",
       "training_support": "inference_only_in_cached_version",
-      "review_note": "The cached documentation describes inference only and does not establish autograd support. Validate permutation, token conservation, and gradients."
+      "review_note": "缓存的文档只描述推理，autograd 支持仍待验证。核对置换、token 守恒和梯度。 The cached documentation describes inference only and does not establish autograd support. Validate permutation, token conservation, and gradients."
     },
     {
       "id": "moe-finalize-routing",
@@ -111,7 +111,7 @@
       "content_url": "https://www.hiascend.com/doc_center/source/zh/Pytorch/700/apiref/apilist/ptaoplist_000167.html",
       "status": "candidate_requires_runtime_verification",
       "training_support": "inference_only_in_cached_version",
-      "review_note": "The cached documentation describes inference only. Training requires a separately implemented and validated backward that preserves scale weights and routing-index semantics."
+      "review_note": "缓存的文档只描述推理。用于训练时，需单独实现并验证反向，保留缩放权重和路由索引语义。 The cached documentation describes inference only. Training requires a separately implemented and validated backward that preserves scale weights and routing-index semantics."
     },
     {
       "id": "fused-adamw",
@@ -125,7 +125,7 @@
       "content_url": "https://www.hiascend.com/doc_center/source/zh/Pytorch/700/apiref/apilist/ptaoplist_000298.html",
       "status": "candidate_requires_runtime_verification",
       "training_support": "optimizer_requires_update_equivalence",
-      "review_note": "Applies to AdamW parameters only and cannot replace Muon. Verify optimizer states, bias correction, decoupled weight decay, epsilon, and per-step parameter updates."
+      "review_note": "仅适用于 AdamW 参数。Muon 参数继续使用 Muon。验证优化器状态、偏差校正、解耦权重衰减、epsilon 和逐步参数更新。 Applies to AdamW parameters only and cannot replace Muon. Verify optimizer states, bias correction, decoupled weight decay, epsilon, and per-step parameter updates."
     }
   ]
 }

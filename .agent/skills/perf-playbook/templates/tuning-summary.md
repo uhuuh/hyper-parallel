@@ -1,56 +1,52 @@
-# <Model / scenario> performance tuning summary
+# <模型 / 场景> 性能调优总结
 
-> Record each technique, its target bottleneck, before/after breakdown, and keep/revert
-> decision. Include the final configuration's breakdown and optimization trajectory.
-> Attach commands, commits, and environments to all numbers. Use consecutive A/B runs
-> on the same nodes. Mark unmeasured values as `[NOT MEASURED]`.
+> 记录每项技术、目标瓶颈、优化前后拆解，以及保留或回退决定。附上最终配置的性能拆解和优化轨迹。
+> 每个数值均注明命令、提交和环境。在同一批节点上连续执行 A/B 对比。未测量的值标记为 `[未测量]`。
 
-| Field | Value |
+| 字段 | 值 |
 |---|---|
-| Model / scenario | [FILL] |
-| Parallel configuration | [FILL] (TP/DP/EP/CP/PP, sequence length, device count) |
-| Baseline | [FILL] (commit / configuration / environment) |
-| Nodes | [FILL] (same nodes, consecutive measurements) |
+| 模型 / 场景 | [待填写] |
+| 并行配置 | [待填写]（TP/DP/EP/CP/PP、序列长度、设备数） |
+| 基线 | [待填写]（提交 / 配置 / 环境） |
+| 节点 | [待填写]（同一批节点，连续测量） |
 
-## Experiment record (one row per experiment, chronological order)
+## 实验记录（每轮实验一行，按时间顺序排列）
 
-| # | Technique | Target bottleneck | Before | After | keep/revert | Command/commit |
-|---|------|---------|----|----|-------------|-------------|
-| 1 | [FILL] | [FILL] | [FILL] | [FILL] | [FILL] | [FILL] |
-
-## Optimization trajectory
-
-> Show the primary metric across retained commits using a table or chart.
-
-```
-[FILL] baseline → ... → best
-```
-
-## Best-configuration performance breakdown
-
-> Use the `profiling` skill's output to show compute (Cube/Vector/FlashAttention),
-> exposed communication (TP/DP/EP/CP/PP), device idle time, and optimizer updates.
-
-| Component | Share | Duration | Notes |
-|---|---|---|---|
-| Compute | [NOT MEASURED] | [NOT MEASURED] | [FILL] |
-| Exposed communication | [NOT MEASURED] | [NOT MEASURED] | [FILL] |
-| Device idle (`Free`) | [NOT MEASURED] | [NOT MEASURED] | [FILL] |
-| Optimizer update | [NOT MEASURED] | [NOT MEASURED] | [FILL] |
-
-## Conditional hardware-efficiency investigation
-
-> Include this section only when an actual investigation was performed. State why
-> framework/module/overlap optimization had reached a workload-dependent plateau,
-> or which leading bottleneck required a targeted counter capture. Follow
-> [hierarchical performance diagnosis](../references/hierarchical-performance-diagnosis.md).
-
-| Region / rank / shape | Metric and interval | Achieved value | Matching theoretical peak / source | Empirical ceiling | Coverage / artifact | Interpretation and next experiment |
+| 序号 | 技术 | 目标瓶颈 | 优化前 | 优化后 | 保留 / 回退 | 命令 / 提交 |
 |---|---|---|---|---|---|---|
-| [FILL] | [FILL] | [NOT MEASURED] | [FILL] | [NOT MEASURED] | [FILL] | [FILL] |
+| 1 | [待填写] | [待填写] | [待填写] | [待填写] | [待填写] | [待填写] |
 
-## Fixes and additions
+## 优化轨迹
 
-- **Bugs fixed:** [FILL]
-- **Features or techniques added:** [FILL]
-- **Open issues and follow-up:** [FILL]
+> 用表格或图表展示各保留提交的主要指标。
+
+```
+[待填写] 基线 → … → 最佳配置
+```
+
+## 最佳配置的性能拆解
+
+> 使用 `profiling` Skill 的输出，展示计算（Cube/Vector/FlashAttention）、暴露通信（TP/DP/EP/CP/PP）、
+> 设备空闲时间和优化器更新。
+
+| 组成部分 | 占比 | 耗时 | 备注 |
+|---|---|---|---|
+| 计算 | [未测量] | [未测量] | [待填写] |
+| 暴露通信 | [未测量] | [未测量] | [待填写] |
+| 设备空闲（`Free`） | [未测量] | [未测量] | [待填写] |
+| 优化器更新 | [未测量] | [未测量] | [待填写] |
+
+## 硬件效率调查（按需填写）
+
+> 仅在实际开展调查时包含本节。说明框架、模块和重叠优化为什么在当前工作负载下进入平台期，
+> 或哪个主要瓶颈需要针对性采集计数器。参见[分层性能诊断](../references/hierarchical-performance-diagnosis.md)。
+
+| 区间 / rank / 形状 | 指标及测量区间 | 实测值 | 匹配的理论峰值 / 来源 | 实测上限 | 覆盖范围 / 产物 | 解读及下一轮实验 |
+|---|---|---|---|---|---|---|
+| [待填写] | [待填写] | [未测量] | [待填写] | [未测量] | [待填写] | [待填写] |
+
+## 修复与新增
+
+- **已修复的缺陷**　[待填写]
+- **新增的功能或技术**　[待填写]
+- **未决问题和后续工作**　[待填写]

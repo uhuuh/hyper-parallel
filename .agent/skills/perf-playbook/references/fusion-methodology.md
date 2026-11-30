@@ -1,159 +1,112 @@
-# Operator optimization methodology
+# 算子优化方法
 
-> **Evidence provenance:** Mixed. General engineering practice and two measured
-> fused-operator optimization runs, with ledgers under `.agent/skills/autoresearch/runs/`.
-> See [evidence provenance](../SKILL.md#evidence-provenance).
+> **证据来源**　混合。包含通用工程实践及两次融合算子优化的实测结果，台账位于 `.agent/skills/autoresearch/runs/`。
+> 参见[证据来源](../SKILL.md#evidence-provenance)。
 
-`fused-ops.md` describes available fused operators and their constraints. This page
-explains how to locate a fusion opportunity, measure its benefit, and establish that
-it is ready for use. Apply it after localizing the bottleneck to operators or
-postprocessing. For parallel-layout, memory, or communication bottlenecks, start with
-`feature-scenarios.md`.
+`fused-ops.md` 介绍可用融合算子及其约束。本文说明如何发现融合机会、测量收益并判断能否投入使用。
+将瓶颈定位到算子或后处理后再用本方法。并行布局、显存或通信瓶颈先查 `feature-scenarios.md`。
 
-## 1. Localize from the training step to the operator
+## 1. 从训练步定位到算子
 
-1. **Obtain a step breakdown first** with the `profiling` skill. Operator optimization
-   affects end-to-end performance only to the extent that the compute phase contributes
-   to the critical path.
-2. **Aggregate by operator type.** Inspect cumulative duration, invocation count, and
-   mean duration. Many short operators suggest dispatch overhead; a few long operators
-   suggest kernel efficiency. These require different interventions.
-3. **Check fallback first.** Search runtime logs for `npu_cpu_fallback`. Prioritize
-   `AI CPU` entries in the operator summary. Fallback can be tens or hundreds of times
-   slower, outweighing gains from fusion or parameter tuning.
-4. **Build an isolated probe.** Export the hotspot's actual shapes and dtypes from the
-   run instead of inferring them from model configuration. Create a microbenchmark with
-   N warmup iterations and M timed iterations. Its lower noise makes it a useful basis
-   for subsequent comparisons.
-5. **Estimate the performance ceiling before editing.** Establish a lower time bound
-   from a GEMM microbenchmark or bandwidth limit. The gap to that bound indicates
-   whether further optimization is worthwhile.
+1. **先取得单步拆解。** 使用 `profiling` Skill。算子优化的端到端收益取决于计算阶段实际占用的关键路径时间。
+2. **按算子类型聚合。** 检查累计耗时、调用次数和平均耗时。大量短算子提示分发开销，少数长算子提示内核效率，两者适用不同措施。
+3. **先检查回退。** 在运行日志中查找 `npu_cpu_fallback`，优先排查算子汇总中的 `AI CPU` 条目。
+   回退可能慢数十倍乃至数百倍，超过融合或参数调优能提供的收益。
+4. **搭建独立探针。** 从运行中导出热点的实际形状和数据类型。构建执行 N 次预热和 M 次计时迭代的微基准。
+   噪声较低的结果可作为随后比较的基准。
+5. **修改前估算性能上限。** 用 GEMM 微基准或带宽限制给出耗时下界。根据距下界的余量判断是否值得继续优化。
 
-## 2. Measure at multiple boundaries
+## 2. 在多种计时边界上测量
 
-One change can lead to different conclusions under different timing boundaries.
-Record at least measurements 1 and 5 for each optimization.
+同一改动在不同计时边界下可能得出不同结论。每次优化至少记录第 1 项和第 5 项。
 
-| Measurement | What it measures | Limitation |
+| 测量 | 测量内容 | 限制 |
 |---|---|---|
-| 1. Isolated microbenchmark | Steady-state device time for one operator | Real workloads cover more shapes; a single test may miss a performance cliff. |
-| 2. Synchronized wall clock | Host elapsed time with explicit device synchronization | Without synchronization, this measures dispatch rather than device execution. |
-| 3. Sum of kernel durations | Profiler-reported kernel durations | Excludes inter-kernel gaps. Kernels can improve while step time remains unchanged. |
-| 4. Host and dispatch time | Framework and Host launch overhead | A dispatch bottleneck can eliminate the end-to-end benefit of faster kernels. |
-| 5. End-to-end step time | Time to complete the training step | Small gains require a noise threshold and repeated measurements. |
-| 6. Feature-toggle comparison | Fused execution enabled and disabled in one process | An ineffective switch makes both runs look identical; see section 4. |
+| 1. 独立微基准 | 单算子的稳态设备耗时 | 真实工作负载覆盖更多形状，单项测试可能漏掉性能骤降。 |
+| 2. 同步墙钟时间 | 显式同步设备后的主机经过时间 | 未同步时得到的是主机分发耗时，设备执行耗时须同步后再测。 |
+| 3. 内核耗时总和 | profiler 报告的内核耗时 | 不含内核间隙。内核提速时，单步耗时仍可能持平。 |
+| 4. 主机和分发耗时 | 框架和主机启动开销 | 分发瓶颈可能抵消内核提速带来的端到端收益。 |
+| 5. 端到端单步耗时 | 完成一个训练步的耗时 | 小幅收益需设噪声阈值并多次测量。 |
+| 6. 功能开关对比 | 在同一进程中分别启用和禁用融合 | 开关未生效会使两次运行看起来相同。参见第 4 节。 |
 
-Three measurement requirements apply.
+测量时遵循三项要求。
 
-- **Sweep shapes.** Fused kernels can have cliffs at length limits, head-count
-  divisibility boundaries, or alignment boundaries. Measure at least short, medium,
-  and long shapes separately. Do not extrapolate a single-shape speedup.
-- **Exclude first-call work.** First-time AOT compilation can take tens of minutes and
-  cause a timeout that resembles an operator failure. One observed new-shape run
-  required `HCCL_EXEC_TIMEOUT=7200`. Record warmup separately and measure steady state.
-- **Use a noise threshold and automatic repeats for small gains.** Re-measure results
-  within the threshold and compare the median using `autoresearch`'s
-  `noise_confirm_reruns`. An observed single-digit-millisecond improvement initially
-  fell inside a 2% noise band and would have been discarded without confirmation runs.
+- **扫描形状。** 融合内核可能在长度上限、head 数整除边界或对齐边界出现性能骤降。
+  至少分别测量短、中、长形状，结论限定在实际测量范围内。
+- **排除首次调用开销。** 首次 AOT 编译可能持续数十分钟，超时表现类似算子故障。
+  一次新形状实测需要 `HCCL_EXEC_TIMEOUT=7200`。单独记录预热，测量稳态。
+- **对小幅收益使用噪声阈值和自动复测。** 用 `autoresearch` 的 `noise_confirm_reruns` 对阈值内结果复测并比较中位数。
+  曾有一次个位数毫秒的收益最初落入 2% 噪声区间，靠确认运行才得以保留。
 
-## 3. Acceptance criteria for a fused path
+## 3. 融合路径的验收标准
 
-Configure the custom-operator package and its search path in the launcher
-before the accelerator runtime initializes. In a fresh process, validate the
-package's forward and backward entry points using the training dtype, layout,
-and shapes. Record the package identity and active execution path. Repeat
-initialization checks after a runtime or package change.
+在加速器运行时初始化之前，在启动器中配置自定义算子包及其搜索路径。
+使用新进程，按训练实际数据类型、布局和形状验证算子包的前向与反向入口。
+记录算子包身份及实际生效路径。运行时或算子包变更后，重新检查初始化。
 
-For a normalization replacement, retain the source forward keyword contract,
-checkpoint parameter representation, and precision conversion order. When the
-reference forms an FP32 scale from a learned offset, apply the offset and
-normalization in FP32 before casting to the input dtype. Compare activation and
-learned scale gradients, then exercise the unchanged optimizer and input path in
-the full-model gate.
+替换归一化时，保留源前向的关键字参数契约、检查点参数表示和精度转换顺序。
+参考实现若由可学习偏移构造 FP32 缩放量，先在 FP32 中使用偏移并执行归一化，再转换为输入类型。
+比较激活及可学习缩放参数的梯度，然后在全模型门禁中走原优化器及输入路径。
 
-Check the registered module, parameter, and buffer names and retained tensor
-identities through HyperParallel's replacement path before scheduling a training
-run. `state_dict()` equality alone can miss a new non-persistent buffer or a
-`None` registration. For disposable scratch tensors, use unregistered runtime
-storage and rebuild it when the required device, dtype, shape, or layout changes.
-Keep source buffers registered with their original identities. Intentional schema
-changes need an explicit model-owned checkpoint transform. See the
-[replacement validator](../../../../hyper_parallel/models/replacement.py).
+启动训练前，通过 HyperParallel 的替换路径检查已注册的模块、参数、缓冲区名称，以及保留的张量身份。
+只比较 `state_dict()` 可能漏掉新增的非持久缓冲区或 `None` 注册项。
+一次性临时张量用未注册的运行时存储，在所需设备、类型、形状或布局变化时重建。
+已有缓冲区保留原注册身份。计划改变结构时，显式提供由模型维护的检查点转换。
+参见[替换验证器](../../../../hyper_parallel/models/replacement.py)。
 
-When backward is dominated by copies from disjoint strided slices, match the
-device task shapes and call count to the source views. For a signed channel
-permutation, group adjacent channels and apply the transposed permutation
-directly to the upstream gradient. Preserve untouched channels and precision
-boundaries. Overlapping reads and repeated indices still require gradient
-accumulation. Compare outputs and gradients at the actual training strides.
-Confirm the effect with a matched whole-model gate and an independent repeat.
+反向主要耗时来自互不相交的跨步切片拷贝时，将设备任务的形状和调用次数与源码中的视图对应起来。
+对于带符号的通道置换，将相邻通道分组，并把转置置换直接应用于上游梯度。
+保留未修改的通道和精度边界。重叠读取和重复索引仍需累加梯度。
+按实际训练步幅比较输出和梯度，随后以匹配的全模型门禁和独立复测验证效果。
 
-All six criteria must be satisfied before declaring the path ready. If any fails,
-qualify the conclusion rather than reporting the optimization as fully enabled.
+宣布路径可用前，须满足以下六项。任一项未满足，都应在结论中明确限制。
 
-| Criterion | Evidence | Conclusion when unmet |
+| 标准 | 证据 | 未满足时的结论 |
 |---|---|---|
-| Explicit eligibility checks | Observable per-call fallback for unsupported head counts, dtypes, shapes, or lengths | Report conditional support and its coverage. |
-| Positive engagement marker | `engaged=1` or equivalent INFO output from the measured process | Invalidate the measurement. |
-| Declared numerical equivalence | Elementwise equality or a justified tolerance | Report numerical acceptance as pending and exclude the result from accepted performance claims. |
-| Shape coverage or explicit limits | Measurements for at least three shape ranges | Restrict the conclusion to measured shapes. |
-| End-to-end improvement above noise | Change in measurement 5 exceeds the noise threshold, using repeat medians if needed | Report a local-only improvement. |
-| Working, tested fallback | A disabled-feature run recorded in the ledger | Do not merge until the fallback is usable. |
+| 显式适用性检查 | 不受支持的 head 数、数据类型、形状或长度具有可观测的逐调用回退 | 报告条件性支持及其覆盖范围。 |
+| 正向生效标记 | 受测进程输出 `engaged=1` 或等价 INFO 信息 | 判定测量无效。 |
+| 声明数值等价标准 | 逐元素一致或有依据的容差 | 将数值验收标为待完成，并从已验收性能结论中排除。 |
+| 形状覆盖或明确限制 | 至少三个形状范围的测量 | 结论限定在已测形状。 |
+| 端到端收益超过噪声 | 第 5 项的变化超过噪声阈值，必要时用复测中位数 | 只报告局部收益。 |
+| 回退可用且经过测试 | 台账中有关闭该功能的运行记录 | 回退可用后方可合入。 |
 
-A local-only improvement is a valid result. A tenfold microbenchmark speedup with no
-end-to-end change often indicates Host dispatch overhead or a small original share of
-step time. Return to localization in section 1 instead of continuing to optimize the
-same kernel.
+局部收益本身也是有效结果。微基准快十倍而端到端持平，通常提示主机分发开销大，或该算子原本占单步时间很少。
+回到第 1 节重新定位瓶颈。
 
-## 4. Observed failure modes
+## 4. 已观察到的故障模式
 
-- **Silent fallback.** Both fused execution and fallback can produce no warnings.
-  An engagement marker is therefore an acceptance requirement.
-- **Reporting dispatch time as device time.** Unsynchronized wall-clock timing does
-  not establish device-execution performance.
-- **Uncaught asynchronous failures.** A non-OOM exception handler covers synchronous
-  errors only. `ACL stream synchronize failed` can surface later at synchronization,
-  outside the original `try` scope, invalidating the apparent measurement.
-- **Single-shape overfitting.** Extrapolating one shape's speedup across sequence lengths
-  can cause regressions in deployment.
-- **Speculative patches.** Two recorded kernel changes had no effect when made without
-  a falsifiable hypothesis. State the hypothesis first, then design a comparison that
-  isolates one explanation.
-- **Unverified negative results.** A change that never ran and a change that ran without
-  benefit can look identical in a summary. Verify the switch before declaring failure.
-- **Misattributed phase time.** Synchronization can charge adjacent work to the current
-  phase. This caused a tens-of-milliseconds attribution error in one run. Cross-check
-  suspicious phase timings with an isolated comparison.
+- **静默回退。** 融合执行和回退都可能无告警，因此验收要求提供生效标记。
+- **把分发耗时当作设备耗时。** 用同步计时取得设备执行性能。
+- **未捕获的异步故障。** 捕获非 OOM 异常的处理器只覆盖同步错误。`ACL stream synchronize failed` 可能在之后流同步时暴露，
+  已超出原有 `try` 范围，此时应作废表面上成功的测量。
+- **过度依赖单一形状。** 将单个形状的收益外推到其他序列长度，可能导致部署回退。
+- **缺乏证据的改动。** 台账记录了两次没有可证伪假设、也未取得收益的内核改动。先写假设，再设计能隔离单一解释的对比。
+- **未经验证的负面结果。** 汇总里，未执行的改动和执行后无收益的改动可能看起来一样。判定失败前先核实开关生效。
+- **阶段耗时归因错误。** 同步可能把相邻阶段工作算到当前阶段，曾导致数十毫秒的归因偏差。用独立对比交叉核对可疑耗时。
 
-## 5. Common hotspots and measured alternatives
+## 5. 常见热点和实测替代方案
 
-| Symptom | Mechanism | Alternative |
+| 症状 | 机制 | 替代方案 |
 |---|---|---|
-| Integer sorting or `argsort` is unexpectedly slow | int32/int64 ArgSort lacks an AI Core path and falls back to AI CPU | For indices well below 2²⁴, sort exact FP32 keys and convert back. |
-| Ascending first-k selection is slower by two orders of magnitude | The backend's `sort` kernel is much slower than `topk` | Use `topk(largest=False, sorted=True)`; when k is below the input width, this also avoids full sorting. |
-| Very slow advanced-indexing gather | Fancy indexing runs far below memory bandwidth | Use an equivalent `index_select` operation. |
-| `scatter_reduce` falls back to AI CPU | The path has no native implementation | When scatter indices are distinct, use `scatter_` followed by `view(...).amax(-1)`. |
-| Slow postprocessing | int64 vector arithmetic and dtype-conversion chains add overhead | Use int32 positions and indices where valid, widening only at Torch indexing arguments. |
-| Long stalls at Host readback | Data-dependent checks such as `if bool(x.any())` synchronize the pipeline | Use branch-free `where` expressions and unconditional bypass computation. |
+| 整数排序或 `argsort` 异常缓慢 | int32/int64 ArgSort 缺少 AI Core 路径，回退到 AI CPU | 索引远小于 2²⁴ 时，用可精确表示的 FP32 键排序，再转换回来。 |
+| 升序选前 k 项慢两个数量级 | 后端 `sort` 内核明显慢于 `topk` | 使用 `topk(largest=False, sorted=True)`。k 小于输入宽度时还可省去完整排序。 |
+| 高级索引 gather 非常慢 | 高级索引的实际带宽远低于内存带宽 | 使用等价的 `index_select`。 |
+| `scatter_reduce` 回退到 AI CPU | 此路径缺少原生实现 | scatter 索引互异时，使用 `scatter_` 再做 `view(...).amax(-1)`。 |
+| 后处理缓慢 | int64 向量运算及数据类型转换链引入开销 | 条件允许时使用 int32 的位置和索引，仅在传给 Torch 索引参数时扩宽。 |
+| 主机读回导致长时间停顿 | `if bool(x.any())` 等数据依赖检查会同步流水线 | 使用无分支的 `where` 表达式及无条件旁路计算。 |
 
-**Do not silently reduce score precision.** In the measured case, adding four mantissa
-bits reduced out-of-tolerance selection changes by roughly one order of magnitude and
-`worst_gap` by about 1.5 orders. Meeting a 1 BF16-ULP tolerance required FP32's 23-bit
-mantissa. Reproduce the reference comparison's arithmetic exactly. A BF16 operator
-interface does not establish its internal accumulation precision.
+**保留分数精度。** 实测中，尾数增加 4 位使超容差的选择变化减少约一个数量级，`worst_gap` 减少约 1.5 个数量级。
+达到 1 BF16-ULP 的容差需使用 FP32 的 23 位尾数。精确复现参考比较的运算过程。
+内核内部累加精度需要独立验证，即使算子接口是 BF16。
 
-## 6. Related references
+## 6. 相关资料
 
-- Bottleneck classification and technique selection: [feature-scenarios.md](feature-scenarios.md).
-- Fused-operator constraints and registration: [fused-ops.md](fused-ops.md).
-- Utilization conventions and acceptance targets: [mfu-targets.md](mfu-targets.md).
-- Optimizer executed-work accounting: [optimizer-overhead.md](optimizer-overhead.md).
-- Automated experiments with benchmarks, gates, and keep/discard decisions: the
-  `autoresearch` skill. Its `runs/` ledgers record the two experiments, including
-  each hypothesis and measurement.
+- 瓶颈分类及技术选择见 [feature-scenarios.md](feature-scenarios.md)。
+- 融合算子约束和登记见 [fused-ops.md](fused-ops.md)。
+- 利用率口径和验收目标见 [mfu-targets.md](mfu-targets.md)。
+- 优化器实际工作量核算见 [optimizer-overhead.md](optimizer-overhead.md)。
+- 带基准、门禁和保留或丢弃决策的自动实验见 `autoresearch` Skill。其 `runs/` 台账记录两次实验及每个假设和测量结果。
 
-**Scope of this reference.** It retains generalizable findings from the `run2` ledger.
-It excludes feature-specific details such as block-boundary cleanup and fixed
-`sparse_count` invocation policies, findings already covered elsewhere such as
-`node_guard` admission checks and shared-storage compilation, and observations without
-independent confirmation. Consult the ledger for the complete history.
+**适用范围。** 本文保留 `run2` 台账中可推广的发现。功能专属细节（如块边界清理、固定的
+`sparse_count` 调用策略）、已在别处记录的经验（如 `node_guard` 准入检查和共享存储编译）
+以及未经独立确认的观察均留在台账中。完整历史见台账。

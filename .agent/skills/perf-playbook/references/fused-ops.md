@@ -1,63 +1,44 @@
-# Fused-operator reference
+# 融合算子参考
 
-> **Evidence provenance:** Mixed. General integration practice, with measured
-> constraints and fallback behavior from this repository's fused operators.
-> See [fusion methodology](fusion-methodology.md) and
-> [evidence provenance](../SKILL.md#evidence-provenance).
+> **证据来源**　混合。包含通用接入实践，以及本仓库融合算子的实测约束和回退行为。
+> 参见[融合方法](fusion-methodology.md)和[证据来源](../SKILL.md#evidence-provenance)。
 
-Fused operators combine small operations to reduce intermediate tensors and kernel
-launches. Before integration, verify the **operator constraints**. Unsupported inputs
-may fall back to the reference implementation on every call, removing the expected
-benefit without producing a warning. Positive evidence of path engagement is required.
+融合算子把多个小操作合在一起，减少中间张量和内核启动次数。接入前验证**算子约束**。
+不受支持的输入可能在每次调用时回退到参考实现，且无告警，预期收益也随之消失。必须取得融合路径实际生效的正向证据。
 
-> This reference defines the methodology and registration fields; it is not an
-> exhaustive catalog. For each new integration, record its constraints and use cases
-> here and provide layer-level and end-to-end measurements in the feature document.
+> 本参考规定方法和登记字段。每次接入新的融合算子时，在这里记录其约束和适用场景，并在功能文档中提供层级和端到端测量结果。
 
-## Registration fields
+## 登记字段
 
-| Field | Description |
+| 字段 | 说明 |
 |---|---|
-| Operator name | Name of the dispatched custom operator |
-| Constraints | Supported head counts, `head_dim`, dtypes, shapes, sequence-length limits, and other restrictions |
-| Applicable scenario | Replaced computation chain and targeted bottleneck |
-| Engagement evidence | Positive confirmation of the fused path, such as an `engaged` flag or INFO log |
-| Fallback conditions | Behavior when a constraint is not met, including per-call reference fallback |
-| Measurements | Layer-level speedup and end-to-end gain from consecutive runs on the same node, with commands, commit, and environment |
+| 算子名称 | 实际分发的自定义算子名称 |
+| 约束 | 支持的 head 数、`head_dim`、数据类型、形状、序列长度限制及其他条件 |
+| 适用场景 | 被替换的计算链及其目标瓶颈 |
+| 生效证据 | 融合路径实际执行的正向确认，例如 `engaged` 标志或 INFO 日志 |
+| 回退条件 | 不满足约束时的行为，包括逐次调用回退到参考实现 |
+| 测量结果 | 同一节点上连续运行得到的层级提速和端到端收益，附命令、提交和环境 |
 
-## Integration rules
+## 接入规则
 
-- **Verify engagement positively.** Both reference fallback and successful fused
-  execution may produce no warnings. Require an engagement marker such as `engaged=1`
-  emitted by the measured process.
-- **Make eligibility checks explicit.** Unsupported head counts, dtypes, shapes, or
-  lengths must use the documented fallback and must not be reported as fused execution.
-- **Declare numerical criteria.** Prefer elementwise equality for selection results.
-  Record BF16 tie differences below 1 ULP as known numerical noise. Do not silently
-  reduce score precision.
-- **Preserve precision casts inside fused expressions.** Check the order of
-  normalization, dtype conversion, and learned scaling in the source module. If
-  the fused kernel rounds after scaling and the source rounds before it, use
-  native unit-scale normalization followed by the original multiply. Compare the
-  output and input and weight gradients at the deployed shape before rerunning the
-  training trajectory gate.
-- **Asynchronous failures escape synchronous fallback.** An adapter that catches
-  non-OOM exceptions can handle only synchronous failures. Errors such as
-  `ACL stream synchronize failed` surface at stream synchronization, outside the
-  original `try` scope. Re-raise OOM explicitly to avoid invalid A/B comparisons
-  caused by silent degradation.
-- **Inspect postprocessing.** Use TopK kernels where integer ArgSort falls back to
-  AI CPU. Where equivalent, replace an AI CPU `scatter_reduce` path with `scatter`
-  and `view/amax`. Search runtime logs for `npu_cpu_fallback` to locate these hotspots.
-- **Check index multiplicity before changing backward.** If each selected token
-  position occurs once, expanding its gradient can use a direct indexed write.
-  Repeated positions require additive accumulation. Measure peak allocation and
-  latency on the deployed vocabulary shape in both deterministic and benchmark
-  modes. Use any recovered capacity to evaluate whether replay can be reduced.
+- **提供路径生效证据。** 参考实现回退和融合执行成功都可能不产生告警。要求受测进程发出 `engaged=1` 一类生效标记。
+- **显式检查适用条件。** head 数、数据类型、形状或长度超出支持范围时，使用文档规定的回退路径，并如实记录实际执行路径。
+- **声明数值标准。** 选择结果优先要求逐元素一致。将小于 1 ULP 的 BF16 同分差异记录为已知数值噪声。降低分数精度前须验证并明确记录。
+- **保留融合表达式中的精度转换。** 检查源模块中归一化、数据类型转换和可学习缩放的顺序。
+  若融合内核在缩放后舍入，而源实现先舍入，则先用原生算子做单位缩放归一化，再执行原始乘法。
+  在实际部署形状上比较输出、输入梯度和权重梯度，再重跑训练轨迹门禁。
+- **考虑同步回退无法捕获的异步故障。** 捕获非 OOM 异常的适配器只能处理同步故障。
+  `ACL stream synchronize failed` 等错误会在流同步时暴露，此时已离开原来的 `try` 作用域。
+  对 OOM 显式重新抛出异常，避免静默降级导致 A/B 对比失效。
+- **检查后处理。** 整数 ArgSort 回退到 AI CPU 时使用 TopK 内核。等价时，用 `scatter` 和
+  `view/amax` 替换在 AI CPU 上执行的 `scatter_reduce` 路径。在运行日志中查找 `npu_cpu_fallback` 以定位这些热点。
+- **修改反向前检查索引是否重复。** 若每个被选中的 token 位置只出现一次，展开其梯度时可按索引直接写入。
+  重复位置需要累加。在实际部署的词表形状上，分别测量确定性模式和基准测试模式的峰值分配及耗时。
+  如节省出显存容量，评估能否减少重计算。
 
-## Related references
+## 相关资料
 
-- Versioned interfaces and training compatibility: [Ascend fusion index](ascend-fusion/index.md).
-- Evidence-driven training fusion experiments: [mfu-riser](../../mfu-riser/SKILL.md).
-- Automated fusion and postprocessing experiments: the `autoresearch` skill.
-- Environment variables affecting operator execution: `cann-pta-envs.md`.
+- 版本化接口和训练兼容性见[昇腾融合算子索引](ascend-fusion/index.md)。
+- 基于证据的训练融合实验见 [mfu-riser](../../mfu-riser/SKILL.md)。
+- 自动化融合和后处理实验见 `autoresearch` Skill。
+- 影响算子执行的环境变量见 `cann-pta-envs.md`。

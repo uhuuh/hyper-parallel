@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ============================================================================
-"""Fetch attributed Ascend API text, or retrieve candidate cards without network access."""
+"""获取并记录昇腾 API 文档来源，或离线搜索候选条目。"""
 
 from __future__ import annotations
 
@@ -31,16 +31,16 @@ CATALOG = Path(__file__).resolve().parents[1] / "references/ascend-fusion/catalo
 
 
 class DocumentText(HTMLParser):
-    """Extract visible documentation while preserving table and code boundaries."""
+    """提取可见的文档内容，保留表格和代码边界。"""
 
     def __init__(self) -> None:
-        """Initialize visible text and hidden element depth."""
+        """初始化可见文本和隐藏元素的嵌套深度。"""
         super().__init__()
         self.fragments = []
         self.hidden = 0
 
     def handle_starttag(self, tag: str, attrs: list) -> None:
-        """Retain structural boundaries while ignoring executable page elements."""
+        """保留结构边界并跳过可执行的页面元素。"""
         if tag in ("script", "style", "noscript"):
             self.hidden += 1
         if tag in ("p", "div", "tr", "li", "pre", "h1", "h2", "h3", "h4", "br"):
@@ -49,18 +49,18 @@ class DocumentText(HTMLParser):
             self.fragments.append(" | ")
 
     def handle_endtag(self, tag: str) -> None:
-        """Resume visible text after a hidden element closes."""
+        """隐藏元素闭合后继续提取可见文本。"""
         if tag in ("script", "style", "noscript"):
             self.hidden = max(0, self.hidden - 1)
 
     def handle_data(self, data: str) -> None:
-        """Keep text only from visible documentation nodes."""
+        """仅保留可见文档节点中的文本。"""
         if not self.hidden:
             self.fragments.append(data)
 
 
 def extract_document(raw: bytes, symbol: str) -> str:
-    """Reject challenge/error pages even when their HTTP status is 200."""
+    """拒绝安全验证页和错误页，即使 HTTP 状态为 200。"""
     html = raw.decode("utf-8")
     if any(marker in html for marker in ("HuaweiCloudWAF", "Please Enable JavaScript", "Access Denied")):
         raise ValueError("Server returned a challenge/error page, not documentation")
@@ -74,7 +74,7 @@ def extract_document(raw: bytes, symbol: str) -> str:
 
 
 def fetch_entry(entry: dict, directory: Path) -> dict:
-    """Save an immutable content-addressed text snapshot and its provenance."""
+    """保存按内容寻址的不可变文本快照及其来源。"""
     url = entry["content_url"]
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" or parsed.hostname != "www.hiascend.com":
@@ -98,10 +98,10 @@ def fetch_entry(entry: dict, directory: Path) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Fetch a catalog or search cached cards; failed refreshes retain older evidence."""
+    """按目录获取文档或搜索本地条目。刷新失败时保留旧证据。"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--catalog", type=Path, default=CATALOG)
-    parser.add_argument("--query", help="Offline keyword lookup; returns candidates, not compatibility verdicts")
+    parser.add_argument("--query", help="按关键词离线搜索候选条目，兼容性需另行验证")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
     entries = json.loads(args.catalog.read_text(encoding="utf-8"))["entries"]
@@ -119,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
             errors.append({"id": entry["id"], "error": str(exc)})
     directory.mkdir(parents=True, exist_ok=True)
     result = {"schema": "ascend-doc-fetch/v1", "documents": records, "errors": errors}
-    # A failed refresh must not erase a previously useful manifest.
+    # 刷新失败时保留此前可用的清单。
     path = directory / ("failed-refresh.json" if errors else "manifest.json")
     path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"fetched": len(records), "errors": errors, "manifest": str(path)}))

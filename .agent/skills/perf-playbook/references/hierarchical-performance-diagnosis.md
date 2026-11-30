@@ -1,188 +1,136 @@
-# Hierarchical performance diagnosis
+# 分层性能诊断
 
-**Evidence provenance:** Engineering procedure informed by training optimization
-and published Roofline and profiler definitions. Hardware-counter support and
-achievable ceilings require validation on the actual device and runtime.
+**证据来源**　根据训练优化实践、已发表的 Roofline 定义和 profiler 指标定义整理的工程流程。
+硬件计数器是否受支持、实际可达到的上限，均需在目标设备和运行时验证。
 
-## Start with end-to-end execution
+## 从端到端执行开始
 
-Use complete training steps to locate exposed costs before tuning individual
-hardware pipelines. Re-profile the current candidate after a material improvement;
-an earlier trace may no longer identify its bottleneck.
+先用完整训练步定位未被掩盖的开销，再调优各条硬件执行流水线。
+取得实质性改进后，重新采集当前候选的性能数据，旧追踪可能已经无法反映当前瓶颈。
 
-| Scope | Evidence to obtain | Candidate interventions |
+| 分析范围 | 需要的证据 | 候选措施 |
 |---|---|---|
-| Framework execution | Host launch gaps, synchronization, materialization, optimizer phases, recomputation, allocation retries | Remove redundant execution, change activation/parameter lifetime, batch updates, replace a slow module with an equivalent implementation |
-| Pipeline parallelism | Same-microbatch stage boundaries, stage imbalance, P2P dependencies, fill/drain bubbles | Repartition stages, tune microbatches, change scheduling, overlap activation transfers |
-| Parallel communication | Process-group topology, payload sizes, slow ranks, collective dependencies and exposed intervals | Relayout groups, aggregate messages, prefetch, overlap communication with independent computation |
-| Module and existing kernel reuse | Hot call sites, actual shapes/layouts, forward/backward/recompute paths, supported native API variants | Reuse compatible HyperParallel, CANN/framework, or other published high-performance implementations; fuse an equivalent module |
+| 框架执行 | 主机启动间隙、同步、物化、优化器阶段、重计算、分配重试 | 移除冗余执行，改变激活或参数的生命周期，合批更新，或用等价实现替换慢模块 |
+| 流水线并行 | 同一微批量的阶段边界、阶段不均衡、P2P 依赖、填充和排空气泡 | 重新切分阶段，调节微批量，改变调度，重叠激活传输 |
+| 并行通信 | 进程组拓扑、负载大小、慢 rank、集合通信依赖和暴露区间 | 重排进程组、合并消息、预取，或将通信与独立计算重叠 |
+| 模块与现有内核复用 | 热点调用点、实际形状和布局、前向、反向及重计算路径、支持的原生 API 变体 | 复用兼容的 HyperParallel、CANN、框架或其他已发布的高性能实现，或融合等价模块 |
 
-Using an existing fast kernel is part of this first optimization level. It does
-not require custom kernel development or an instruction-level investigation first.
-Search the complete API family, including paged and backward variants. Preserve
-model semantics and verify that the selected path actually executes.
+复用现有快速内核属于第一层优化，可直接查找完整 API 系列，包括分页和反向变体。
+保留模型语义，并验证所选路径确实执行。
 
-For overlapped execution, rank candidates by removable **critical-path time**, not
-the sum of kernel or collective durations. A locally faster collective may produce
-little end-to-end benefit when prefetch already hides it. Conversely, a high-bandwidth
-collective may still require scheduling changes when it blocks computation.
+对重叠执行，按可消除的**关键路径时间**排序候选。集合通信耗时与其他工作有重叠时，
+即使局部变快，端到端收益也可能很小。高带宽集合通信若阻塞计算，仍可能需要调整调度。
 
-## Escalate when this workload reaches a plateau
+## 当前工作负载进入平台期后深入分析
 
-Enter hardware-efficiency analysis when a fresh trace and recent valid experiments
-show that the major framework, pipeline, module-reuse, and overlap opportunities
-are addressed or constrained, while significant time remains in device execution
-or data transfer. Record:
+最新追踪和近期有效实验表明，主要的框架、流水线、模块复用及重叠优化机会已经处理或受限，
+且设备执行或数据传输仍占用大量时间时，进入硬件效率分析。记录以下信息。
 
-- the current workload and best valid MFU, target gap, and measured noise;
-- the remaining exposed regions and their maximum plausible end-to-end benefit;
-- recently tested interventions, their results, and unresolved coarse-level issues;
-- the specific uncertainty that counters or a targeted microbenchmark can resolve.
+- 当前工作负载、最佳有效 MFU、目标差距和实测噪声。
+- 剩余暴露区间及其最大合理端到端收益。
+- 最近测试的措施及结果、尚未解决的上层问题。
+- 硬件计数器或针对性微基准能够解答的具体不确定性。
 
-The transition is **model- and workload-dependent**, not a universal MFU threshold.
-One unsuccessful optimization or reaching 10%, 20%, or 25% MFU does not establish
-a plateau. An isolated custom-kernel experiment remains reasonable earlier when
-it is the shortest evidenced route to remove a dominant bottleneck; it should not
-displace larger, readily available module or scheduling improvements.
+何时进入下一层取决于**模型和工作负载**。单次优化失败，或 MFU 达到 10%、20% 或 25%，都不足以判定平台期。
+若证据表明单独实验一个自定义内核是消除主要瓶颈的最短路径，可以提前尝试；同时保留对更大且易于实施的模块或调度收益的优先排序。
 
-## Measure hardware efficiency with matched denominators
+<a id="measure-hardware-efficiency-with-matched-denominators"></a>
+## 用匹配的分母衡量硬件效率
 
-Use the installed profiler's supported counters and versioned metric definitions.
-Capture only representative ranks, operators, and steady-state steps initially.
-If event groups cannot be collected together, use matched separate captures and
-record replay variability. Instrumented runs are diagnostics; formal MFU comes
-from a separate unprofiled run.
+使用已安装 profiler 支持的计数器及对应版本的指标定义。开始时只采集有代表性的 rank、算子和稳态步。
+若事件组不能同时采集，分开采集并保持条件匹配，记录重跑波动。插桩运行用于诊断，正式 MFU 取自独立的无 profiler 运行。
 
-| Metric | Definition | Required scope and interpretation |
+| 指标 | 定义 | 必须说明的范围及解读 |
 |---|---|---|
-| Achieved CUBE throughput | Executed CUBE floating-point operations / elapsed seconds / 10^12 | Declare kernel, region, or step interval; counter or shape-derived estimate; dtype, dense/sparse mode, device/core coverage, and FMA counting |
-| CUBE compute efficiency | Achieved CUBE TFLOPS / matching theoretical CUBE TFLOPS | Use the same precision, hardware scope, and clock/peak convention. Report an empirical shape-matched ceiling separately |
-| HBM bandwidth efficiency | Measured HBM bytes / elapsed seconds / matching peak HBM bytes per second | Define read/write accounting and direction. Cache-resident tensor sizes are not measured HBM traffic |
-| Interconnect bandwidth efficiency | Measured physical-link bytes / transfer interval / matching link capacity | Distinguish intra-node, intra-supernode, and inter-supernode links, direction, active links, and aggregation scope |
-| Collective effective bandwidth | Declared collective data volume / full collective elapsed time | Includes algorithm and rank-wait effects; it is not automatically physical-link bandwidth |
+| 实际 CUBE 吞吐量 | 已执行的 CUBE 浮点运算数 / 经过秒数 / 10^12 | 声明内核、区域或训练步区间，是计数器实测还是按形状估算，以及数据类型、稠密或稀疏模式、设备及核心覆盖、FMA 计数口径。 |
+| CUBE 计算效率 | 实际 CUBE TFLOPS / 匹配的理论 CUBE TFLOPS | 使用相同精度、硬件范围及频率或峰值口径。单独报告形状匹配的实测上限。 |
+| HBM 带宽效率 | 实测 HBM 字节数 / 经过秒数 / 匹配的 HBM 峰值带宽（字节/秒） | 定义读写计数及方向。通过流量计数获取 HBM 访问量，避免将缓存驻留张量大小直接当成流量。 |
+| 互连带宽效率 | 实测物理链路字节数 / 传输区间 / 匹配的链路容量 | 区分节点内、超节点内和跨超节点链路、方向、活跃链路及聚合范围。 |
+| 集合通信有效带宽 | 声明口径下的集合通信数据量 / 集合通信完整耗时 | 包含算法与 rank 等待的影响。物理链路带宽应单独测量。 |
 
-A pipeline busy-cycle ratio, operator-category time share, or an activity label
-such as `ArithmeticUtilization` is not automatically FLOPs divided by peak FLOPs.
-Check the field's definition before converting it to TFLOPS. Do not substitute a
-busy ratio when arithmetic counts are unavailable. Label unsupported metrics as
-**not measured** and analytical counts as **estimated**.
+将流水线忙周期比例、算子类别耗时占比或 `ArithmeticUtilization` 等活动指标换算成 TFLOPS 前，
+先核对其是否按实际 FLOPs 和峰值 FLOPs 定义。算术计数不可用时，将该指标标为**未测量**。
+分析推算的计数标为**估算**，忙周期比例按原指标报告。
 
-Calibrate a new arithmetic counter path using fixed-shape operations with known
-FLOPs. Check distinct matrix and vector workloads when both engines contribute.
-Count each physical core once and verify coverage of the declared devices. Keep
-profiler aggregate rows out of any sum over physical cores. For a step-scoped
-capture, drain device work at both ends and verify counter inclusion with known
-work before, inside, and after the collection window. Preserve the raw counts,
-the calibration error, and any unobserved engine or operation class.
+用 FLOPs 已知的固定形状算子校准新的算术计数器采集路径。矩阵与向量引擎都参与时，分别检查各自的工作负载。
+每个物理核心只计一次，并检查覆盖所声明的设备。累计物理核心时排除 profiler 的汇总行。
+采集训练步计数时，在窗口两端等待设备工作完成，并使用窗口之前、之内及之后的已知工作核实计数覆盖。
+保存原始计数、校准误差，以及未观测到的引擎或操作类别。
 
-For complete-update HFU, retain receipts that show each rank has finished
-device work at both capture boundaries. For multi-node runs, bind each global rank
-to its local physical device before aggregating the counts. Normalize against a
-separate unprofiled run with the same recipe, update window, and workload
-geometry. If a full timeline export exceeds the analysis budget, use the
-profiler's native arithmetic records once the event definitions are calibrated
-for that runtime. Retain the raw counters, core coverage, and timing guards.
-If the exporter times out after capture, [re-parse the native capture
-and verify device coverage](../../profiling/SKILL.md#recover-a-partial-cann-arithmetic-export)
-before using the recovered registers.
+测量完整更新步的 HFU 时，保留可证明各 rank 在采集两端均已完成设备工作的凭据。
+多节点运行应先将全局 rank 与各自本地物理设备绑定，再汇总计数。用相同配方、更新窗口和工作负载几何的独立无 profiler
+运行进行归一化。完整时间线导出若超出分析预算，可在为当前运行时校准事件定义后使用 profiler 的原生算术记录。
+保留原始计数、核心覆盖和计时防护。若采集完成后导出工具超时，使用恢复的寄存器数据前先
+[重新解析原生采集并验证设备覆盖](../../profiling/SKILL.md#recover-a-partial-cann-arithmetic-export)。
 
-Do not divide CUBE operations by a Vector-unit peak, mix dense and sparse peaks,
-or normalize a subset of ranks against the entire cluster. Report kernel-active
-efficiency separately from step-wide utilization: a fast GEMM can coexist with
-low MFU because of recomputation, optimizer work, or idle intervals. Do not inflate
-MFU with those extra operations; they belong in HFU under its coverage contract.
+CUBE 运算使用 CUBE 峰值作为分母。稠密和稀疏峰值按各自口径使用，只覆盖部分 rank 时分母使用对应设备范围。
+分别报告内核活跃效率和整步利用率。即使 GEMM 很快，重计算、优化器工作或空闲区间仍可能拉低 MFU。
+额外操作按 HFU 覆盖协议计入 HFU。
 
-For communication, show transfer time, rank waiting, and exposed time separately.
-Compare like-sized messages on the same topology with an isolated communication
-benchmark. Algorithm bandwidth and bus bandwidth have different byte conventions;
-do not apply a collective correction factor without matching its definition.
-In particular, do not compare aggregate cross-supernode traffic with a single
-intra-supernode link's peak. Low achieved bandwidth can indicate latency or late
-senders rather than an inefficient transport kernel.
+通信分析分别报告传输时间、rank 等待和暴露时间。在相同拓扑上用独立微基准对比相同大小的消息。
+算法带宽和总线带宽采用不同的字节口径，使用集合通信修正系数前应核对定义。
+跨超节点的聚合流量应使用匹配链路范围的峰值。实际带宽低时，也要检查延迟和发送方是否就绪过晚。
 
-## Turn counters into a testable intervention
+## 根据计数器提出可检验的优化
 
-For device-memory analysis, use arithmetic intensity
-`I = executed arithmetic FLOPs / measured HBM bytes`. The Roofline bound is
-`P <= min(P_compute_peak, B_HBM_peak * I)`, with consistent FLOPs/s and bytes/s.
-Use measured sustainable ceilings alongside theoretical peaks when available.
-The bound classifies headroom; it does not prove a root cause or predict an
-end-to-end gain by itself. Analyze interconnect communication separately.
+分析显存时，使用算术强度 `I = executed arithmetic FLOPs / measured HBM bytes`。
+Roofline 上界为 `P <= min(P_compute_peak, B_HBM_peak * I)`，FLOPs/s 和字节/秒的口径须一致。
+有实测可持续上限时与理论峰值并列使用。上界用于估算潜在空间，根因和端到端收益须单独验证。互连通信另行分析。
 
-| Evidence | Investigate next | Possible intervention |
+| 证据 | 下一步调查 | 可能的措施 |
 |---|---|---|
-| Low CUBE efficiency, sufficient arithmetic intensity, no dominant transfer stall | Tile coverage, small/irregular GEMMs, tail handling, parallel work distribution, instruction dependencies | Better existing kernel, grouped/batched GEMM, tiling or scheduling changes |
-| Low CUBE throughput near the memory Roofline | Repeated HBM traffic, intermediate tensors, cache reuse | Fusion, layout changes, reuse, reduced materialization |
-| Both compute and memory throughput low | Host dispatch, synchronization, short kernels, insufficient parallel work | Fix execution granularity or scheduling before assuming bandwidth saturation |
-| Low link efficiency on large transfers | Actual route, transfer fragmentation, concurrent groups, protocol and topology limits | Tune collective implementation, message grouping, or group layout |
-| High link efficiency but substantial exposed communication | Dependency ordering and insufficient overlap opportunity | Prefetch, asynchronous overlap, topology-aware parallel layout |
-| High kernel efficiency but low end-to-end MFU | Recompute, optimizer arithmetic, imbalance, idle or unprofiled phases | Return to framework and training-schedule optimization |
+| CUBE 效率低、算术强度充足、传输停顿占比小 | 分块覆盖、小型或不规则 GEMM、尾块处理、并行任务分布、指令依赖 | 更好的现有内核、分组或批量 GEMM、调整分块或调度 |
+| CUBE 吞吐量低且接近显存 Roofline | 重复 HBM 流量、中间张量、缓存复用 | 融合、布局变更、复用、减少物化 |
+| 计算和显存吞吐量都低 | 主机分发、同步、短内核、并行工作不足 | 先修正执行粒度或调度，再判断带宽是否饱和 |
+| 大传输的链路效率低 | 实际路由、传输碎片化、并发组、协议和拓扑限制 | 调整集合通信实现、消息分组或进程组布局 |
+| 链路效率高，但暴露通信仍较多 | 依赖顺序以及重叠机会不足 | 预取、异步重叠、感知拓扑的并行布局 |
+| 内核效率高，但端到端 MFU 低 | 重计算、优化器算术、不均衡、空闲或未采集的阶段 | 返回框架和训练调度层优化 |
 
-Record the predicted change in counters **and** exposed time, applicable shapes,
-correctness checks, and a falsifying observation. Reuse a verified high-performance
-implementation first when available. Custom or fused kernel development follows
-when evidence supports the expected end-to-end benefit. Check real forward and
-backward semantics, engagement, memory, and an independent unprofiled benchmark.
+记录预期的计数器和暴露时间变化、适用形状、正确性检查和证伪条件。
+优先复用已验证的高性能实现。有证据支持预期端到端收益时，再开发自定义或融合内核。
+检查实际前向和反向语义、路径生效、显存，并独立运行禁用 profiler 的性能基准。
 
-### Calibrate the device and the training shape
+### 校准设备和训练形状
 
-Measure an attained reference on the installed accelerator and software stack.
-Use synchronized, repeated windows after warmup. Record the device, runtime,
-precision, layout, operation shape, elapsed time, and repeated measurements.
-Measure a large dense BF16 GEMM for a throughput reference, then benchmark the
-actual forward and backward shapes, including transpose and stride. A neighboring
-tile-aligned shape can reveal a dispatch or tiling discontinuity. A candidate
-must include the cost of padding, copies, slicing, workspace, and any extra
-reductions. Keep the model dimensions and trainable parameters fixed.
+在已安装的加速器和软件栈上测量可达到的参考值。采用预热后同步、重复测量的窗口。
+记录设备、运行时、精度、布局、操作形状、耗时和复测数据。用大型稠密 BF16 GEMM 建立吞吐参考，
+再测实际前向和反向形状，包括转置和步幅。相邻的对齐形状可用于发现分发或分块的性能突变。
+候选应计入 padding、拷贝、切片、工作区及额外归约的成本。保持模型维度和可训练参数固定。
 
-Use a streaming copy with distinct buffers and a working set beyond device cache
-to estimate declared read-plus-write throughput. Use physical HBM counters on
-the actual kernel when attributing a measured memory bottleneck. Declare whether
-each byte figure comes from a counter, a copy workload, or an analytical bound.
-For comparable device intervals, use `max(executed_flops / reference_compute_rate,
-physical_hbm_bytes / reference_hbm_rate)` as an optimistic planning estimate.
-Measured reference rates describe attained performance under stated conditions.
-Keep the nominal MFU denominator and formal acceptance window fixed.
+使用不同缓冲区和超过设备缓存的工作集执行流式拷贝，估算所声明的读写合计吞吐。
+将实测瓶颈归因于显存时，使用实际内核的物理 HBM 计数器。注明各字节数来自计数器、拷贝工作负载或分析上界。
+对可比较的设备区间，用
+`max(executed_flops / reference_compute_rate, physical_hbm_bytes / reference_hbm_rate)`
+作为乐观规划估算。实测参考速率适用于声明条件。标称 MFU 分母和正式验收窗口保持固定。
 
-Weight each target shape by its occurrence count and exposed device time. When
-considering an unusually slow GEMM, compare the isolated shape with its duration
-in the training trace before attributing the gap to kernel efficiency. A faster
-standalone shape only advances when its integration has credible step-time gain.
+以出现次数和暴露设备时间衡量每种目标形状的权重。发现异常慢的 GEMM 时，
+先比较独立形状的耗时与训练追踪中的对应耗时，再判断是否为内核效率问题。
+独立测量更快的形状需要有可信的集成单步收益，才进入下一阶段。
 
-### Separate small-message latency from large-message throughput
+### 分开分析小消息延迟和大消息吞吐
 
-Bucket collective enqueues by operation, dtype, declared per-rank payload,
-process group and topology. Verify the byte convention and join enqueues to
-device intervals before timing each class. Measure matched isolated payloads
-when selecting a latency- or throughput-oriented change. Fit
-`time = latency + declared_bytes / effective_bandwidth` within a consistent
-algorithm regime and report variability and residuals. Split the fit on an
-algorithm or route change. Estimated effective bandwidth is scoped to that
-collective and its payload definition.
+按操作、数据类型、声明的每 rank 负载、进程组和拓扑对集合通信的入队事件分桶。
+核实字节口径，将入队事件关联到设备区间后，再给各类计时。
+选择延迟或吞吐优化时，测量负载相匹配的独立运行。
+在算法一致的区间拟合 `time = latency + declared_bytes / effective_bandwidth`，报告波动和残差。
+算法或路由改变时分段拟合。估算的有效带宽仅适用于该集合通信及其负载定义。
 
-In the training trace, account separately for kernel duration, overlap, and time
-exclusive of compute and other communication. A local exclusive interval can
-guide coalescing priorities. Verify cross-rank readiness and the resulting
-critical path, because waiting and later buffer releases can offset the benefit.
-Include grouping, metadata, packing and peak-memory costs in the candidate.
+在训练追踪中分别核算内核耗时、重叠时间，以及未与计算或其他通信重叠的独占时间。
+局部独占区间可用于决定优先合并哪些消息。核实跨 rank 就绪时间及最终关键路径，
+因为等待和较晚释放缓冲区可能抵消收益。将分组、元数据、打包和峰值显存成本都计入候选。
 
-## Agent, Skill, and Harness handoff
+## Agent、Skill 与实验框架的分工
 
-The profiling Skill supplies evidence and coverage limits. The Agent chooses the
-diagnostic level, explains the transition, and maps evidence to a candidate using
-this playbook. Record that rationale in the existing proposal `observation`,
-`mechanism`, `expected_effect`, and `evidence` fields. The Harness executes the
-declared diagnostic, correctness, benchmark, and cleanup commands; it does not
-infer a plateau from MFU alone. Current tools do not automatically collect or
-normalize every hardware counter described here.
+`profiling` Skill 提供证据及覆盖限制。Agent 选择诊断层次、说明何时进入下一层，并依据手册将证据映射到候选措施。
+在现有方案的 `observation`、`mechanism`、`expected_effect` 和 `evidence` 字段中记录理由。
+实验框架执行已声明的诊断、正确性、基准和清理命令。平台期由 Agent 根据证据判断，
+硬件计数器的自动采集和归一化覆盖范围取决于现有工具。
 
-For a fine-grained investigation, attach a table containing the raw metric name,
-unit, formula, theoretical peak source, empirical ceiling, time interval, ranks,
-shapes, runtime version, and raw artifact path. Preserve failed and inconclusive
-experiments. Return to the coarse trace whenever the bottleneck changes.
+细粒度调查应附表，列出原始指标名、单位、公式、理论峰值来源、实测上限、时间区间、rank、形状、运行时版本和原始产物路径。
+保留失败和无定论的实验。瓶颈改变时，重新分析整体追踪。
 
-## Technical references
+## 技术参考
 
-- [Berkeley Lab Roofline model](https://amcr.lbl.gov/departments/computer-science-department/ppan/roofline-performance-model/): relates arithmetic intensity, compute throughput, and memory bandwidth.
-- [Ascend CANN profiling options](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/910/devaids/Profiling/atlasprofiling_16_0011.html): metric names and supported collection modes are version-specific; verify the installed version.
-- [NVIDIA collective bandwidth definitions](https://github.com/NVIDIA/nccl-tests/blob/master/doc/PERFORMANCE.md): distinguishes algorithm and bus bandwidth. This is an accounting reference, not evidence of HCCL performance or identical topology behavior.
+- 算术强度、计算吞吐和内存带宽的关系见[伯克利实验室 Roofline 模型](https://amcr.lbl.gov/departments/computer-science-department/ppan/roofline-performance-model/)。
+- 指标名和支持的采集模式因版本而异，按已安装版本核对[昇腾 CANN 性能分析选项](https://www.hiascend.com/doc_center/source/en/CANNCommunityEdition/910/devaids/Profiling/atlasprofiling_16_0011.html)。
+- 算法带宽和总线带宽的核算见 [NVIDIA 集合通信带宽定义](https://github.com/NVIDIA/nccl-tests/blob/master/doc/PERFORMANCE.md)。HCCL 性能和拓扑行为需单独取证。

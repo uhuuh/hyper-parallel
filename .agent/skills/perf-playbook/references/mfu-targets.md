@@ -1,18 +1,14 @@
-# Utilization conventions and acceptance targets (MFU / HFU / throughput)
+# 利用率口径与验收目标（MFU / HFU / 吞吐量）
 
-> **Evidence provenance:** Mixed. Published conventions such as PaLM MFU and
-> target-setting methods, with a utilization audit from a MoE pretraining run in
-> this repository. See [evidence provenance](../SKILL.md#evidence-provenance).
+> **证据来源**　混合。包含已发表的口径（例如 PaLM MFU）、目标设定方法，以及本仓库一次 MoE 预训练的利用率核查。
+> 参见[证据来源](../SKILL.md#evidence-provenance)。
 
-How to measure utilization, set a defensible target, and decompose the
-gap when the target is missed. Load this when a
-tuning task arrives as a requirement — "reach MFU ≥ X", "throughput ≥ Y
-tokens/s/die", "step time ≤ Z" — rather than as an open-ended climb.
+本文说明如何测量利用率、设定有依据的目标，以及如何拆解未达标的差距。
+任务给出明确要求时使用，例如「MFU ≥ X」「吞吐量 ≥ Y tokens/s/die」或「单步耗时 ≤ Z」。
 
-## 1. Utilization measurement
+## 1. 利用率测量
 
-Check whether the selected Trainer revision exposes an MFU meter. Where
-`training.mfu` is available, enable per-step reporting in the training config:
+检查所选 Trainer 版本是否提供 MFU 计量。支持 `training.mfu` 时，在训练配置中启用逐步报告：
 
 ```yaml
 training:
@@ -21,182 +17,119 @@ training:
     peak_tflops_per_device: <dense peak at the training precision>
 ```
 
-This publishes `performance/model_tflops_per_device`,
-`performance/tokens_per_s_per_device`, `performance/mfu_percent`, and —
-with full recompute and/or a declared extra term — `performance/hfu_percent`,
-on the progress line and in the logs.
+训练进度行和日志将输出 `performance/model_tflops_per_device`、`performance/tokens_per_s_per_device`、
+`performance/mfu_percent`，启用全量重计算或声明额外工作量时还输出 `performance/hfu_percent`。
 
-For a checkout without this interface, calculate utilization in the
-experiment's benchmark wrapper. Record the declared FLOPs per update,
-the aggregate effective tokens, participating die count, the timed update
-range, elapsed time, and per-die peak. Emit the result through the metric
-field configured in the experiment harness. Report the HFU coverage from
-the independent [arithmetic counter capture](../../profiling/SKILL.md).
+当前检出的版本缺少该接口时，在实验的基准包装脚本中计算利用率。
+记录每次更新声明的 FLOPs、有效 token 总数、参与的 die 数量、计时更新范围、经过时间和单 die 峰值。
+通过实验框架配置的指标字段输出结果。基于独立[算术计数器采集](../../profiling/SKILL.md)报告 HFU 覆盖范围。
 
-**The trainer's built-in estimate is PaLM-style.** Per-token model FLOPs =
-6·N_mm + 12·L·H·d_head·S, where N_mm counts active matmul parameters only
-(embedding lookup excluded; routed experts scaled by top_k/num_experts) and
-the attention term is the full S×S form without a causal discount. State the
-convention next to every number you report: the same run reads very
-differently under 6N-active, causal-halved, or extended conventions, and
-mixing them silently is how utilization claims go wrong.
+**Trainer 内置估算采用 PaLM 口径。** 每 token 模型 FLOPs =
+6·N_mm + 12·L·H·d_head·S。N_mm 仅统计活跃的矩阵乘法参数，排除嵌入查表，
+路由专家按 top_k/num_experts 缩放。注意力项使用完整 S×S，未作因果折半。
+每个报告数值均注明口径。同一次运行在 6N-active、因果折半或扩展口径下可能有很大差异，混用会导致错误比较。
 
-For architecture-aware MFU, independently derive required forward and backward
-FLOPs by component and observed batch geometry. Use valid query-key pairs per
-causal segment and count only visible keys for windowed, sparse, or compressed
-attention. Count active experts, recurrent blocks, visual grids, and supervised
-output rows in their respective components. Keep the same useful work for two
-equivalent execution paths. Recompute the reference and candidate from the same
-component definition when adopting a new accounting basis. The Trainer's
-full-square estimate remains available for historical comparisons. [PaLM, Appendix B](https://arxiv.org/pdf/2204.02311)
+按架构核算 MFU 时，根据组件和观测到的批次几何，独立推导必要的前向和反向 FLOPs。
+按因果片段统计有效的 query-key 对。对窗口化、稀疏或压缩注意力，仅统计可见的 key。
+在相应组件中统计活跃专家、循环模块、视觉网格及受监督输出行。等价执行路径采用相同有效工作量。
+改用新的核算口径时，对参考和候选按同一套组件定义重算。历史比较可继续用 Trainer 的完整方阵估算。
+参见 [PaLM 附录 B](https://arxiv.org/pdf/2204.02311)。
 
-For conditional memory or embedding modules, derive the arithmetic of the active
-projections, gates, convolutions and backward path. Do not multiply the capacity of
-a lookup table by six: gathering entries is data movement, not a dense matrix multiply.
-Separate Host arithmetic from accelerator arithmetic. If model work runs on Host,
-report its contribution separately and state whether an end-to-end useful-work
-estimate includes it; do not present that estimate as measured accelerator execution.
+对于条件式记忆模块或嵌入模块，推导实际执行的投影、门控、卷积和反向路径的算术量。
+查表属于数据搬运，避免将查找表容量乘以 6。当模型工作在主机执行时，单独报告主机算术贡献，并说明端到端有效工作量
+估算是否计入这部分。加速器的实测执行量单独报告。
 
-**HFU counts executed work.** With full activation recompute the forward
-replay is added automatically. Other executed-but-not-model work — optimizer
-Newton–Schulz iterations (Muon), router fix-ups, selective recompute — is
-declared explicitly:
+**HFU 统计实际执行的工作。** 全量激活重计算时自动计入前向重放。其余实际执行但不属于模型工作的部分，
+例如优化器 Newton–Schulz 迭代（Muon）、路由修正和选择性重计算，要显式声明：
 
 ```yaml
     hfu_extra_tflops_per_step: <per-device TFLOPs per step, derived, not guessed>
 ```
 
-Record the derivation of the extra term in the tuning summary. Prefer device
-arithmetic counters when they cover the declared training phases and ranks.
-Include recomputation and optimizer work in HFU and label the measured or estimated
-coverage. Record communication, memory transfers, and Host dispatch as time or
-bandwidth. Report MFU, HFU, and effective tokens/s/die for the same workload,
-along with optimization wall time and measured allocation cost. Divide the
-global token count in the measurement window by its elapsed seconds and the
-number of participating dies. For supervised workloads, report input
-tokens/s/die separately from supervised tokens/s/die.
-When the parallel degree changes, verify how the optimizer assigns matrix
-work to ranks before carrying its FLOP estimate to the new topology.
+在调优总结中记录额外项的推导。设备算术计数器覆盖声明的训练阶段和 rank 时优先使用。
+HFU 计入重计算和优化器工作，并标明已测量或估算的覆盖范围。通信、内存传输和主机分发用时间或带宽记录。
+对相同工作负载报告 MFU、HFU 和有效 tokens/s/die，并附优化过程的墙钟时间和实测资源占用成本。
+以测量窗口内的全局 token 数除以经过秒数和参与的 die 数量，得到每 die 的吞吐。
+监督任务分别报告输入 tokens/s/die 和受监督的 tokens/s/die。
+并行度变化后，核对优化器如何把矩阵工作分配给各 rank，再将 FLOP 估算用于新拓扑。
 
-Match counter coverage to the reported source, workload, ranks and training phases.
-Do not extrapolate one rank's count across heterogeneous expert or pipeline ranks
-without evidence of equal work. Report uncovered arithmetic explicitly; Host sparse
-optimizer work does not belong in accelerator HFU.
+计数器覆盖范围应与报告中的源码、工作负载、rank 和训练阶段一致。
+将单个 rank 的计数外推到不同专家或流水线 rank 前，须证明工作量相同。
+明确报告未覆盖的计算。主机上的稀疏优化器工作从加速器 HFU 中排除。
 
-When device count is tunable, use the [parallel strategy analyzer](../../parallel-strategy-analyzer/SKILL.md)
-and observed memory peaks to select feasible placements. Include every resident
-expert and optimizer state in the memory estimate. Screen lower device counts at
-fixed global batch, microbatch shape, model, and optimizer. Adjust gradient
-accumulation for the effective data-parallel degree and record actual updates,
-tokens per die, and communication. If operator shapes are underfilled, evaluate
-microbatch size or sequence length in a separate capacity series. Report the
-participating dies and the allocation scope with each chosen configuration.
+设备数可调时，用[并行策略分析器](../../parallel-strategy-analyzer/SKILL.md)和实测显存峰值选择可行布局。
+显存估算计入所有驻留专家和优化器状态。固定全局批量、微批量形状、模型和优化器，筛选更少设备的配置。
+按有效数据并行度调整梯度累积，记录实际更新数、每 die 的 token 数和通信量。
+算子形状填充不足时，在独立容量序列中评估微批量大小或序列长度。
+每个选定配置均报告参与的 die 和资源分配范围。
 
-Check the tensors produced by the collator when increasing the microbatch size.
-A packed loader can merge samples into one physical row. Verify that the
-attention kernel receives the intended batch dimension, position resets, and
-document boundaries. With equal-length independent samples, a row-preserving
-collator can grow the batch dimension while keeping causal visibility and labels
-identical. Keep the boundary assertion on the implicit causal path.
+增加微批量大小时，检查批整理器产生的张量。打包加载器可能将多个样本并成一个物理行。
+检查注意力内核收到的批量维度、位置重置和文档边界是否符合预期。
+对等长且相互独立的样本，保留行结构的批整理器可扩大批量维度，同时保持因果可见性及标签相同。
+在隐式因果路径上保留边界断言。
 
-Before a fixed-row capacity trial, exercise the actual tokenizer, transform,
-and collator on representative records at the target length. Include short
-source records and final fragments in the check. A tail-only filter can keep
-a short record as its first window. Confirm that every tested row satisfies
-the intended physical shape and causal boundaries. Record the data identity
-when rebuilding the sample set. Separate batch-construction failures from
-accelerator allocation failures using the first failing call site.
+在固定行形状的容量实验前，以目标长度的代表性记录运行实际的分词器、转换和批整理器。
+覆盖较短的源记录和末尾片段。仅过滤尾部的规则可能把较短记录作为第一个窗口保留下来。
+确认每个受测行都符合预期物理形状和因果边界。重建样本集时记录数据身份。
+用首个失败调用点区分批构造失败与加速器分配失败。
 
-Report useful model FLOPs per effective token for each sequence-length point.
-Additional attention work per token can raise MFU while reducing effective
-tokens/s/die. Reserve fixed-workload speedup claims for matched model work.
-Evaluate a longer context against its own throughput, memory, and numerical
-requirements. If the measured context sweep approaches the supported length
-with little remaining MFU gain, return to profiling a fixed shape before
-investing in more capacity trials.
+按每个序列长度报告每个有效 token 的有效模型 FLOPs。更多的单 token 注意力工作量可能抬高 MFU，却降低有效 tokens/s/die。
+仅在模型工作量匹配时报告固定工作负载的提速。更长上下文须按自身的吞吐、显存和数值要求评估。
+若长度扫描接近受支持上限且 MFU 增益已很小，先回到固定形状做性能分析，再决定是否投入更多容量实验。
 
-## 2. Acceptance targets
+## 2. 验收目标
 
-When the installed Trainer supports target fields, configure them as follows.
-The standalone experiment harness can apply the same declared thresholds to
-benchmark metrics emitted by an external wrapper.
+已安装的 Trainer 支持目标字段时，按下例配置。独立实验框架也可对外部包装脚本输出的基准指标应用同样的声明阈值。
 
 ```yaml
-    target_mfu_percent: 16        # judged >= per logged step
-    target_hfu_percent: 22        # requires full recompute or the extra term
+    target_mfu_percent: 16        # 每个记录步按 >= 判定
+    target_hfu_percent: 22        # 要求全量重计算或额外工作量项
     target_tokens_per_s_per_device: 5200
-    target_step_time_s: 2.1       # judged <=
+    target_step_time_s: 2.1       # 按 <= 判定
 ```
 
-Each logged step is judged; training end prints one verdict line per target
-(mean, met-step count, MET/MISSED). Impossible configurations — a
-utilization target without a peak, an HFU target that could never be
-measured, a non-positive threshold — are rejected at train begin.
+对每个已记录步骤进行判定。训练结束时，每个目标输出一行结论，包括均值、达标步数及 MET/MISSED。
+训练开始时拒绝不可行配置，例如设了利用率目标却没设峰值、HFU 目标无法测量，或者阈值非正数。
 
-## 3. Setting the target (never from thin air)
+## 3. 根据测量设定目标
 
-Absolute MFU depends heavily on the model and configuration: a sparse-MoE
-run with a matmul-heavy optimizer can sit near 12% while healthy, a dense
-model can sit far higher. Two defensible procedures:
+MFU 的绝对值高度依赖模型和配置。采用大量矩阵运算优化器的稀疏 MoE 正常运行时也可能在 12% 左右，
+稠密模型可以高很多。可用两种方法设定有依据的目标。
 
-1. **Baseline × factor.** Measure the baseline first (same nodes, same
-   config, ≥30 logged steps, first step discarded), then set the target as
-   baseline × an agreed factor. Fast, fair, and self-calibrating; the
-   factor, not the absolute, carries the ambition.
-2. **Roofline subtraction.** Start from the device's measured GEMM ceiling
-   (microbenchmark, not the datasheet), subtract the known structural
-   overheads one by one — optimizer phase share, recompute share,
-   attention-term share, uncovered communication — and set the target
-   slightly below the remainder. Each subtracted share must come from a
-   measured breakdown (the `profiling` skill's optimizer/compute/comm/free
-   split), so the target doubles as a decomposition of where the headroom is.
+1. **基线 × 倍数。** 先测基线，使用同一批节点和相同配置，至少记录 30 步，丢弃第 1 步。
+   目标为基线乘以约定倍数。此法快捷、易于公平比较，改善幅度通过倍数体现，并随基线校准。
+2. **从 Roofline 扣减。** 从设备实测 GEMM 上限出发，使用微基准数据，逐项扣除已知结构性开销，
+   包括优化器阶段、重计算、注意力及未掩盖通信，再将目标设在剩余值稍下方。
+   每个扣减占比均须来自实测拆解，例如 `profiling` Skill 的优化器、计算、通信和空闲拆解。
+   这样设定目标时也明确了优化空间来自哪里。
 
-Register the target before optimization starts; moving it afterwards voids
-the exercise.
+优化开始前登记目标。事后变更目标会使本轮对比失效。
 
-## 4. When the target is missed: decompose, don't flail
+## 4. 未达标时拆解差距
 
-Rank regions by their measured contribution to the critical path. The
-following is a diagnostic checklist, not a fixed optimization order:
+按实测关键路径占比分配优先级。以下条目可用于诊断，实际优化顺序以测量为准。
 
-- Optimizer phase: inspect update kernels, state transfers, and
-  synchronization. Muon Newton–Schulz work can be significant, but its
-  priority depends on the measured share for the current configuration.
-- Recomputation: measure replay time and its overlap with other work.
-  The HFU−MFU difference describes additional FLOPs, not a wall-clock share.
-- Attention: compare measured attention time with the architecture's
-  useful-work term, especially at long sequence lengths.
-- Exposed communication and device idle: use the step breakdown and
-  cross-rank evidence to identify waits on the critical path.
-- Input pipeline and logging: correlate Host events with device stalls,
-  including persistent delays and step-to-step variation.
+- **优化器阶段**　检查更新内核、状态传输和同步。Muon Newton–Schulz 工作可能很重，优先级取决于当前配置的实测占比。
+- **重计算**　测量重放时间及其与其他工作的重叠。HFU−MFU 表示额外 FLOPs，时间占比需单独测量。
+- **注意力**　对照实测注意力耗时和架构的有效工作量分项，尤其关注长序列。
+- **暴露通信和设备空闲**　使用单步拆解与跨 rank 证据定位关键路径上的等待。
+- **输入流水线和日志**　将主机事件与设备停顿关联，包括持续延迟和步间波动。
 
-Avoid adding overlapping phase or operator durations as independent
-step-time shares.
+计算单步占比时消除阶段或算子重叠引起的重复计时。
 
-Address the largest measured share with the matching technique from
-[feature-scenarios.md](feature-scenarios.md); one change at a time,
-re-measure same-node back-to-back, judge against the registered target, and
-record every attempt — void attempts included — in the tuning summary.
+从 [feature-scenarios.md](feature-scenarios.md) 选用实测占比最大区域对应的技术。
+每次只做一个改动，在同一节点上连续复测，按登记目标判定，并在调优总结中记录每次尝试，包括作废的实验。
 
-## 5. Measurement discipline (numbers that don't follow it don't count)
+## 5. 测量规范
 
-MFU, HFU, and kernel-level CUBE efficiency answer different questions. For
-hardware-efficiency analysis after a workload-dependent plateau, use the
-[counter and bandwidth conventions](hierarchical-performance-diagnosis.md#measure-hardware-efficiency-with-matched-denominators).
-Kernel busy ratios and theoretical tensor traffic are not measured FLOPs or HBM
-bandwidth. Keep these diagnostic metrics separate from end-to-end acceptance.
+MFU、HFU 和内核级 CUBE 效率回答不同问题。当前工作负载进入平台期后，按
+[计数器和带宽口径](hierarchical-performance-diagnosis.md#measure-hardware-efficiency-with-matched-denominators)
+分析硬件效率。内核忙周期比例和理论张量流量可作诊断，FLOPs 与 HBM 带宽应按各自口径测量。
+诊断指标与端到端验收分别报告。
 
-- Same nodes, same card count, same step count; discard the first step;
-  report means over logged steps.
-- Keep the config dump of every measured run; the re-run command must be
-  reconstructable from the dump alone, never from memory.
-- Judge each change immediately (fail fast); a regression parked "to check
-  later" burns machine time twice.
-- Use bitwise comparisons when the candidate claims bitwise equivalence.
-  For an equivalence-preserving implementation with different floating-point
-  rounding, declare and justify tolerances before testing. Fused or
-  different-precision kernels require local output/gradient parity and a
-  full-model check under the declared criterion, as specified in the
-  [training RSI protocol](training-rsi.md#separate-correctness-from-performance).
-  Similar loss alone does not establish numerical equivalence.
+- 使用同一批节点、相同卡数和步数，丢弃第 1 步，报告记录步的均值。
+- 保留每次实测运行的配置转储。从转储即可完整重建重跑命令。
+- 每次改动后立即判断是否回退，及时发现回归，避免重复占用机器。
+- 候选声明逐位等价时，用逐位比较。等价实现若有不同浮点舍入，测试前声明容差并给出依据。
+  融合内核或不同精度的内核需验证局部输出和梯度一致性，并按声明标准检查完整模型。
+  参见[训练 RSI 协议](training-rsi.md#separate-correctness-from-performance)。即使 loss 接近，也须完成数值等价验证。

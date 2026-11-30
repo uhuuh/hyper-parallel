@@ -1,153 +1,102 @@
-# Repairing failures during training RSI
+# 训练 RSI 中的故障修复
 
-**Evidence provenance:** Mixed. Distributed initialization and asynchronous-device
-failure investigations, expressed as a model-independent procedure. A hypothesis
-remains unverified until its predicted behavior is observed on the current workload.
+**证据来源**　混合。将分布式初始化和设备异步故障的调查经验整理为与模型无关的流程。
+只有当前工作负载出现假设所预测的行为，才能将假设标为已验证。
 
-Use this procedure when a correctness failure or a material performance defect
-interrupts S3 or S4. A shorter sequence, smaller batch, disabled module, or different
-layout can help isolate a cause. Success on that diagnostic workload does not close
-the original defect.
+S3 或 S4 因正确性故障或实质性性能缺陷中断时，使用本流程。缩短序列、减小批量、禁用模块或换用其他布局可用于定位原因。
+故障关闭需要用原始工作负载完成回归。
 
-## Preserve the failure and define closure
+## 保留故障证据并定义关闭条件
 
-Record the failing source and workload digests, actual runtime versions, topology,
-first failing rank and update, last completed update, raw logs, and relevant traces.
-Separate the first causal error from subsequent collective timeouts. Retain failures
-and invalid measurements in the experiment ledger; do not use partial-step MFU as an
-accepted result.
+记录失败源码及工作负载的摘要、实际运行时版本、拓扑、首次失败的 rank 和更新步、最后完成的更新步、
+原始日志和相关追踪。区分最早的因果错误与后续集合通信超时。失败和无效测量均保留在实验台账中。
+验收结果须基于完整训练步的 MFU。
 
-| State | Evidence needed before advancing |
+| 状态 | 进入下一阶段所需的证据 |
 |---|---|
-| Observed | A reproducible symptom and its exact workload; unknown causes stay unknown |
-| Localized | A source call site or execution dependency supported by a discriminating probe |
-| Repaired locally | A regression test fails before the repair and passes afterward, with relevant output and gradient checks |
-| Replayed | The original failing workload completes beyond its failure point and through the planned window, on all ranks |
-| Accepted | The declared numerical gate passes and a separate uninstrumented run confirms the performance result |
+| 已观察 | 可复现的症状及其准确工作负载。原因未知时标记为未知。 |
+| 已定位 | 有区分能力的探针支持的源码调用点或执行依赖。 |
+| 已局部修复 | 回归测试修复前失败、修复后通过，并覆盖相关输出和梯度。 |
+| 已重跑 | 所有 rank 在原始失败工作负载上越过故障点并完成计划窗口。 |
+| 已验收 | 声明的数值门禁通过，并通过独立、不插桩的复测确认性能。 |
 
-For a performance defect, define the observable mechanism before changing code:
-allocation retries, exposed waits, fallback invocation counts, or another measured
-critical-path cost. Verify that the repair removes that cost rather than moving it
-to another phase. Preserve any remaining unknowns in the result.
+修复性能缺陷前，先定义可观察的机制，例如分配重试、暴露等待、回退调用次数或其他实测关键路径开销。
+确认修复确实消除了该开销，并检查其他阶段是否出现转移的开销。结果中保留仍未知的信息。
 
-The Agent selects the probes and repair. The relevant diagnostic Skill supplies the
-method. The Harness executes the configured regression and acceptance commands and
-records their outcome. Add task-specific checks to the adapter's `validator_files`;
-this document is a procedure, not an automatically enforced root-cause detector.
+Agent 选择探针和修复方案，相关诊断 Skill 提供方法，实验框架执行配置中的回归及验收命令并记录结果。
+将任务专属检查加入适配器的 `validator_files`，根因判断依据这些检查和诊断证据。
 
-## Localize asynchronous device errors
+## 定位设备异步错误
 
-An accelerator error may surface at a later synchronization, allocation, or unrelated
-operator. A Python traceback alone does not identify the faulty kernel.
+加速器错误可能在随后的同步、分配或无关算子上暴露。用 Python 回溯确定待查位置，再用设备证据定位故障内核。
 
-1. Align the earliest device/runtime error with per-rank logs. Capture the operator
-   name, shape, dtype, layout, source caller, stream, and producer dependencies.
-2. Add a narrowly scoped diagnostic around the suspect operation. Record before
-   waiting for prior work, immediately before dispatch, and after its completion.
-   Distinguish a failure in preceding work from one in the suspect operation.
-3. Inspect producer/consumer events and storage lifetime. A stream fence can mask a
-   missing dependency or prevent a premature free. A diagnostic run that succeeds
-   only with extra synchronization is evidence for investigation, not a repair.
-4. Reproduce on real shapes, including empty or ragged partitions and non-contiguous
-   inputs where applicable. Validate outputs and all affected gradients.
-5. Remove diagnostic synchronization and heavy tracing. Replay the original workload
-   and verify the intended implementation still runs before measuring MFU.
+1. 将最早的设备或运行时错误与各 rank 的日志对齐。采集算子名称、形状、数据类型、布局、源码调用方、流及生产者依赖。
+2. 在可疑操作周围添加范围有限的诊断。在等待前序工作前、即将分发前及操作完成后分别记录。
+   区分错误源于前序工作还是可疑操作本身。
+3. 检查生产者和消费者事件及存储生命周期。流屏障可能掩盖缺失依赖或阻止过早释放。
+   只有加上额外同步才成功的运行可用作诊断证据，修复后仍须重跑原始条件。
+4. 在真实形状上复现，按需覆盖空分片、不规则分片和非连续输入。验证输出及所有受影响的梯度。
+5. 移除诊断同步和开销较大的追踪。重跑原始工作负载，确认预期实现仍然生效后再测量 MFU。
 
-An `Index` error is not evidence of OOM without an allocation failure. Similarly,
-an AI CPU collective launch is not by itself a compute fallback. Use
-[cluster-debug](../../cluster-debug/SKILL.md),
-[debug](../../debug/SKILL.md), and [profiling](../../profiling/SKILL.md) for collection.
+将 `Index` 错误归因为 OOM 需要分配失败证据。将 AI CPU 集合通信启动归因为计算回退也需独立证据。
+可使用 [cluster-debug](../../cluster-debug/SKILL.md)、[debug](../../debug/SKILL.md)
+及 [profiling](../../profiling/SKILL.md) 采集信息。
 
-## Distinguish allocator and communicator failures
+## 区分分配器和通信器故障
 
-- For activation offload, capture device HBM, live and cached pinned Host
-  allocations, and system memory at the same execution boundaries. A pinned
-  allocation can fail while HBM and ordinary Host memory remain available.
-  Validate producer and copy-stream dependencies before releasing inactive cache.
-- Compare pinned and pageable storage for the affected tensors with the same
-  workload. Verify their values and gradients, then replay through the original
-  failure point at full concurrency. Measure transfer and synchronization costs
-  in a separate benchmark before adopting the storage policy for performance.
-- For a collective initialization failure, correlate the framework stack with
-  the earliest backend error, communicator size, and actual membership. A
-  broadcast within a one-rank replica group is an identity. If removing the
-  redundant call, verify that multi-rank relays still forward the correct data
-  and preserve dependencies between asynchronous hops.
-- Check capture windows against the resolved update count before launch. Preserve
-  training-update coverage and collector teardown status independently when a
-  profiler fails after training completes.
+- 对激活卸载，在相同执行边界采集设备 HBM、活跃与已缓存的主机页锁定内存分配，以及系统内存。
+  即使 HBM 和普通主机内存仍有余量，页锁定内存也可能分配失败。释放非活跃缓存前验证生产者和拷贝流的依赖。
+- 用相同工作负载对比受影响张量使用页锁定存储和可分页存储的情况，验证其数值和梯度，再以完整并发度越过原故障点。
+  出于性能考虑采用新存储策略前，在独立基准中测量传输和同步成本。
+- 集合通信初始化失败时，将框架调用栈与最早的后端错误、通信器大小及实际成员对齐。
+  单 rank 副本组内的广播是恒等操作。移除冗余广播时，验证多 rank 转发仍传递正确数据，并维持异步各跳之间的依赖。
+- 启动前，用解析后的更新步数核对采集窗口。若训练结束后 profiler 失败，分开记录训练更新覆盖情况和采集器退出状态。
 
-## Establish logical initialization identity across layouts
+## 确认不同布局的逻辑初始化相同
 
-The same seed does not guarantee the same logical parameters after changing FSDP,
-HSDP, TP, or EP. Local tensor shapes and random-number consumption may change.
-Adding the global rank to a seed can also make replicated copies disagree.
+修改 FSDP、HSDP、TP 或 EP 后，即使用同一随机种子，局部张量形状和随机数消耗也可能变化，导致逻辑参数不同。
+把全局 rank 加入种子也可能使复制的副本不一致。
 
-- Compare replicas exactly where their logical shard coordinates coincide. Check
-  shard offsets, global shapes, dtype, tied aliases, and uneven or empty partitions.
-- For layout comparisons, restore a common logical checkpoint with resharding, or
-  use an initializer whose values are proven to depend on logical tensor indices.
-  A canonical full tensor followed by slicing is suitable for small parameters;
-  it is not a scalable default for the full model.
-- Verify the actual initialized tensors before any optimizer update. Save parameter
-  coverage, digests, and checkpoint provenance. If unchanged large expert shards are
-  replayed separately, verify their identity and document the remaining checkpoint
-  coverage. A matching seed or successful checkpoint-load call is insufficient.
-- For a repaired initializer, establish a new reference trajectory. Do not compare
-  it against a baseline whose replicas were already inconsistent and classify the
-  difference as harmless floating-point noise.
+- 对逻辑分片坐标相同的副本进行精确比较。检查分片偏移、全局形状、数据类型、权重共享别名，以及不规则或空分片。
+- 比较布局时，将共同的逻辑检查点重新分片后恢复，或使用已证明其值取决于逻辑张量索引的初始化器。
+  小参数可初始化标准完整张量再切片。完整模型需采用可扩展的初始化方式。
+- 在任何优化器更新前验证实际初始化张量。保存参数覆盖率、摘要和检查点来源。
+  若未变更的大型专家分片单独重放，核实其身份并记录其余检查点的覆盖范围。种子一致或加载成功后仍须验证实际张量。
+- 初始化器修复后建立新的参考轨迹。若旧基线的副本本已不一致，应以新轨迹为准，并保留旧基线的失败证据。
 
-## Count optimizer updates and microbatches separately
+## 分别统计优化器更新和微批量
 
-Derive gradient accumulation from the resolved training schedule. In an ordinary
-data-parallel schedule, accumulation is global batch divided by micro-batch size
-and the number of independent data replicas. Tensor, context, and pipeline ranks
-must not be counted as independent samples.
+根据解析后的训练调度推导梯度累积。常规数据并行中，累积次数等于全局批量除以微批量大小和独立数据副本数。
+张量、上下文和流水线并行 rank 共享样本，从独立样本计数中排除。
 
-For example, 256 samples per update, 128 data replicas, and micro-batch size 1
-produce two microbatches per update. A ten-update gate must compare twenty ordered
-input records per rank. Check masks and positions as well as token IDs. A matching
-but truncated record set on both sides must fail coverage validation.
+例如，每次更新 256 个样本、128 个数据副本、微批量大小为 1，则每次更新处理两个微批量。
+10 次更新的门禁应对每个 rank 比较 20 条有序输入记录。除 token ID 外，还要检查掩码和位置。
+两侧记录即使匹配，只要发生截断，覆盖检查就应失败。
 
-Use `audit_rank_steps.py --microbatches-per-update` when its per-update JSONL adapter
-is applicable. Other adapters must enforce equivalent all-rank coverage. Record
-collector corrections separately from immutable training commands and original
-scheduler outcomes; do not silently rewrite an old FAIL as a job-level PASS.
+适用逐更新 JSONL 适配器时，使用 `audit_rank_steps.py --microbatches-per-update`。
+其他适配器须提供等价的全 rank 覆盖。采集器修正与不可变的训练命令及原始调度结果分开记录，保留旧任务的 FAIL 结果。
 
-## Verify repeatability through native dispatch
+<a id="verify-repeatability-through-native-dispatch"></a>
+## 验证原生分发的可重复性
 
-When identical-state runs diverge, repeat the suspected native operation with the
-same inputs and upstream gradient before spending another full-model run. Compare
-its output and every affected gradient, including shared-key and parameter
-reductions. A repeatable forward does not establish a repeatable backward.
+同状态运行出现分歧时，先用相同输入和上游梯度重复可疑的原生操作，再安排下一次全模型运行。
+比较输出及所有受影响的梯度，包括共享键和参数的归约。前向和反向的可重复性都需验证。
 
-Trace the effective determinism setting through the framework, extension binding,
-workspace query, tiling plan, and device kernel. A binding can temporarily override
-the setting while preparing an execution plan; restoring it before launch does not
-prove that the plan selected deterministic reductions. Record the loaded extension
-and operator-package digests as well as the requested framework settings. Check the
-pinned implementation: documentation for another version is not runtime evidence.
+沿框架、扩展绑定、工作区查询、tiling 计划及设备内核追踪实际生效的确定性设置。
+绑定层可能在准备执行计划时临时覆盖设置，即使启动前恢复，也须检查计划实际选中的归约。
+除请求的框架设置外，还要记录已加载扩展和算子包的摘要。检查当前锁定版本的实现，运行时证据须与版本匹配。
 
-Use a bounded paired probe to change only the suspected dispatch setting, then
-replay the full-model comparison with its original numerical limits. Small native
-gradient variation can be amplified by later updates, but its presence alone does
-not establish the cause of a multi-step scalar mismatch. Keep local repeatability,
-reference parity, and whole-model acceptance as separate results. Do not widen a
-gate simply because repeated runs of the current implementation also fail it.
+使用有界的成对探针，仅改变可疑的分发设置，再按原数值限制重跑全模型比较。
+微小的原生梯度差异可能被后续更新放大。归因多步标量不匹配时还要验证因果。
+分别记录局部可重复性、与参考实现的一致性及整模型验收结果。保留预定的验收门槛，即使当前实现多次失败。
 
-If an authorized performance mode uses nondeterministic reductions, declare that
-mode and validate its output and gradient accuracy against the reference. A gate
-that exercises only a different deterministic kernel does not validate the measured
-path. This applies even when both phases use the same Git commit and global flags.
+如果获准的性能模式使用非确定性归约，声明该模式，并按参考实现核对输出和梯度精度。
+门禁必须覆盖性能测量时实际使用的内核。两个阶段即使用了相同 Git 提交和全局开关，也要确认各自的分发路径。
 
-## Resume optimization with the repaired baseline
+## 用修复后的基线继续优化
 
-Close the original regression before declaring the affected path accepted. Then
-continue the task's authorized sequence-length, batch, and parallel-layout search in
-[linked workload series](../../mfu-riser/references/contracts.md#linked-series).
-Short diagnostic workloads do not replace a requested long-context target.
+原始回归通过后，才能验收受影响的路径。然后在[关联工作负载序列](../../mfu-riser/references/contracts.md#linked-series)
+中继续进行获准的序列长度、批量和并行布局搜索。用户要求的长上下文目标须在对应工作负载下验证。
 
-Retain negative experiments with the tested shapes, runtime, mechanism, and retry
-condition. Revisit them when a relevant dependency changes, rather than repeating
-the same experiment. A kernel improvement within whole-model measurement noise
-remains a local result; a later combination needs its own end-to-end acceptance.
+保留负面实验的测试形状、运行环境、机制及重试条件。相关依赖发生变化后再重试。
+内核收益若落入整模型测量噪声范围，仅记录为局部收益。后续组合需要独立的端到端验收。

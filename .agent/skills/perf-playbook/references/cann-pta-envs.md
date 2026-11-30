@@ -1,53 +1,41 @@
-# CANN and PTA environment variables
+# CANN 和 PTA 环境变量
 
-> **Evidence provenance:** Mixed. Registration conventions and the framework rule
-> separating infrastructure settings from feature configuration, with pitfalls
-> observed in this repository. See [evidence provenance](../SKILL.md#evidence-provenance).
+> **证据来源**　混合。包含变量登记规范、将基础设施设置与功能配置分开的框架规则，以及本仓库观察到的陷阱。
+> 参见[证据来源](../SKILL.md#evidence-provenance)。
 
-These variables affect performance and debugging. **Use environment variables for
-infrastructure and diagnostics.** Configure component behavior through recipe fields
-rather than introducing environment variables as feature switches.
+这些变量会影响性能和调试。**用环境变量设置基础设施和诊断行为。** 组件行为通过训练配方字段配置，功能开关也放在配方中。
 
-> This is a methodological reference that grows with verified usage. Record each
-> variable's effect, values, applicability, and pitfalls. Do not set variables with
-> uncertain effects in production recipes.
+> 本文是随验证经验补充的方法参考。记录每个变量的作用、取值、适用范围和陷阱。生产配方只使用作用明确的变量。
 
-## Registration fields
+## 登记字段
 
-| Field | Description |
+| 字段 | 说明 |
 |---|---|
-| Variable | Environment-variable name |
-| Effect | Execution behavior it changes |
-| Values | Typical or recommended values |
-| Applicability | When to set it and when not to |
-| Pitfalls | Known side effects or consequences of misuse |
+| 变量 | 环境变量名称 |
+| 作用 | 改变的执行行为 |
+| 取值 | 常用或推荐值 |
+| 适用范围 | 适合与不适合设置的条件 |
+| 陷阱 | 已知副作用或误用后果 |
 
-## Observed pitfalls
+## 已观察到的陷阱
 
-- **Long first-run AOT compilation.** A new operator shape can take tens of minutes
-  to compile. The default execution timeout can terminate the run and resemble an
-  operator failure. Increase the first-run timeout when appropriate, for example
-  `HCCL_EXEC_TIMEOUT=7200`. Before treating a quiet process as a deadlock, inspect
-  kernel-cache timestamps and process CPU activity to determine whether it is compiling.
-- **Concurrent compilation of one shared library.** Multiple ranks compiling the
-  same `.so` on shared storage can fail with
-  `ld: final close failed: Input/output error`. Compile it once serially first.
-- **Diagnostic-log visibility.** `logger.warning` may be hidden by the training
-  configuration. Use a directly visible diagnostic marker to confirm path engagement;
-  absence of warnings does not establish that a path ran.
-- **TorchNPU on CPU test hosts.** A host can have `torch_npu` installed without an NPU.
-  Non-reentrant checkpoint recomputation during `backward` may trigger lazy NPU autocast
-  initialization and fail with `aclInit` 507008. CPU tests must skip device-specific
-  recomputation or stub the device probe.
+- **首次 AOT 编译耗时较长。** 新的算子形状可能需要数十分钟编译。默认执行超时可能终止任务，表现得像算子故障。
+  适当延长首次运行的超时，例如设置 `HCCL_EXEC_TIMEOUT=7200`。判断无输出的进程是否死锁前，先检查
+  内核缓存时间戳和进程的 CPU 活动，确认是否仍在编译。
+- **并发编译同一个共享库。** 多个 rank 在共享存储上编译同一个 `.so` 时，可能遇到
+  `ld: final close failed: Input/output error`。先串行编译一次。
+- **诊断日志的可见性。** 训练配置可能隐藏 `logger.warning`。用直接可见的诊断标记确认路径实际生效。
+  即使没有告警，也要检查生效标记。
+- **CPU 测试主机上的 TorchNPU。** 无 NPU 的主机也可能装有 `torch_npu`。在 `backward` 中执行
+  非重入式激活检查点重计算，可能触发 NPU autocast 的延迟初始化，并以 `aclInit` 507008 失败。
+  CPU 测试应跳过设备专属重计算，或用桩替代设备探测。
 
-## Measurement discipline
+## 测量规范
 
-- Compare A and B under the **same environment-variable set**. Changing a variable
-  changes the experimental conditions and requires remeasurement.
-- Record every performance-related variable and value in
-  `templates/tuning-summary.md`.
+- A/B 使用**同一套环境变量及取值**。变量变化后需要重新测量。
+- 在 `templates/tuning-summary.md` 中记录所有与性能相关的变量及其取值。
 
-## Related references
+## 相关资料
 
-- Techniques by bottleneck: `feature-scenarios.md`.
-- Fused-operator integration constraints: `fused-ops.md`.
+- 按瓶颈选择技术见 `feature-scenarios.md`。
+- 融合算子接入约束见 `fused-ops.md`。
