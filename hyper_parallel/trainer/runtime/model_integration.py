@@ -81,6 +81,8 @@ class ModelIntegrationSession(Protocol):
         self,
         model_inputs: Mapping[str, Any],
         loss_inputs: Mapping[str, Any],
+        *,
+        identity_model_inputs: Mapping[str, Any] | None = None,
     ) -> None:
         """Observe one micro-batch."""
 
@@ -168,9 +170,11 @@ class DisabledModelIntegrationSession:
         self,
         model_inputs: Mapping[str, Any],
         loss_inputs: Mapping[str, Any],
+        *,
+        identity_model_inputs: Mapping[str, Any] | None = None,
     ) -> None:
         """Ignore model inputs when validation is disabled."""
-        del model_inputs, loss_inputs
+        del model_inputs, loss_inputs, identity_model_inputs
 
     def after_backward_before_clip(self) -> None:
         """Ignore the pre-clip boundary when validation is disabled."""
@@ -403,12 +407,16 @@ class TrainerModelIntegrationSession:
         self,
         model_inputs: Mapping[str, Any],
         loss_inputs: Mapping[str, Any],
+        *,
+        identity_model_inputs: Mapping[str, Any] | None = None,
     ) -> None:
         """Record exact tensor fields reaching the model/loss boundary.
 
         Args:
             model_inputs: Keyword inputs passed to the model forward call.
             loss_inputs: Labels and masks consumed by the loss path.
+            identity_model_inputs: Optional logical inputs before loss-protocol conversion.
+                Actual forward-field validation always uses model_inputs.
         """
         if not self.runtime_enabled:
             return
@@ -443,7 +451,10 @@ class TrainerModelIntegrationSession:
             self._observed_forward_fields = True
             if findings:
                 ModelIntegrationReport(findings=findings).raise_for_errors()
-        self.input_identity.record(model_inputs, loss_inputs)
+        self.input_identity.record(
+            model_inputs if identity_model_inputs is None else identity_model_inputs,
+            loss_inputs,
+        )
 
     def after_backward_before_clip(self) -> None:
         """Capture un-clipped main gradients."""
