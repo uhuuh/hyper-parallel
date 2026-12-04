@@ -36,6 +36,7 @@ class RMSNorm(torch.nn.Module):
         hidden_size: int | None = None,
         eps: float = 1e-5,
         *,
+        round_before_scale: bool = False,
         module: torch.nn.Module | None = None,
         module_fqn: str = "",
         context: Mapping[str, Any] | None = None,
@@ -45,6 +46,8 @@ class RMSNorm(torch.nn.Module):
         Args:
             hidden_size: Size of the normalized dimension for direct construction.
             eps: Epsilon added to the variance.
+            round_before_scale: Round normalized values to the input dtype before
+                applying the learned scale, matching sources with that cast order.
             module: Optional source module whose parameter layout is preserved.
             module_fqn: Fully qualified source-module name supplied by replacement.
             context: Replacement context supplied by Trainer.
@@ -55,6 +58,7 @@ class RMSNorm(torch.nn.Module):
         """
         super().__init__()
         del module_fqn, context
+        self.round_before_scale = round_before_scale
         if module is not None:
             if not isinstance(getattr(module, "weight", None), torch.nn.Parameter):
                 raise TypeError("RMSNorm source module must expose an nn.Parameter weight")
@@ -76,6 +80,9 @@ class RMSNorm(torch.nn.Module):
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
         """Apply NPU-accelerated RMS normalization."""
+        if self.round_before_scale:
+            unit_scale = torch.ones_like(self.weight, requires_grad=False)
+            return rms_norm(hidden_states, unit_scale, self.eps) * self.weight
         return rms_norm(hidden_states, self.weight, self.eps)
 
 

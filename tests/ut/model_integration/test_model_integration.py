@@ -762,6 +762,21 @@ class TestModelIntegrationContracts(unittest.TestCase):
             InputIdentityRecorder._canonical_global_hash(sharded),  # pylint: disable=protected-access
         )
 
+    def test_single_rank_input_identity_skips_object_collective(self) -> None:
+        """One rank hashes the same payload without serializing it onto the device."""
+        recorder = InputIdentityRecorder()
+        recorder.begin_step()
+        recorder.record({"input_ids": torch.tensor([[1, 2, 3]])}, {})
+        expected = recorder.finish_step()
+        with mock.patch.object(tensor_probes.dist, "is_available", return_value=True), \
+                mock.patch.object(tensor_probes.dist, "is_initialized", return_value=True), \
+                mock.patch.object(tensor_probes.dist, "get_world_size", return_value=1), \
+                mock.patch.object(tensor_probes.dist, "all_gather_object") as gather:
+            actual = recorder.finish_step()
+        gather.assert_not_called()
+        self.assertEqual(actual, expected)
+        self.assertEqual(actual["rank_count"], 1)
+
     def test_parameter_summary_does_not_rebuild_uneven_dtensor(self) -> None:
         """Inspect an empty FSDP shard without requesting unsupported redistribution."""
         summary = tensor_probes._tensor_summary(  # pylint: disable=protected-access

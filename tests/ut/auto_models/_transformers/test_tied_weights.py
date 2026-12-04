@@ -15,10 +15,13 @@
 """Unit tests for tied parameters in deferred Transformers construction."""
 
 import unittest
+from unittest.mock import patch
 
+import torch
 from torch import nn
 
 from hyper_parallel.models._transformers.model_builder import (
+    _move_model_to_device,
     _tie_model_weights_before_parallelism,
 )
 
@@ -67,6 +70,30 @@ class TestDeferredTiedWeights(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "did not establish parameter identity"):
             _tie_model_weights_before_parallelism(model)
+
+    def test_materialization_preserves_unwrapped_tied_parameters(self) -> None:
+        """Meta allocation must retain the released embedding/output alias."""
+        with torch.device("meta"):
+            model = _DeferredTiedModel()
+        _tie_model_weights_before_parallelism(model)
+
+        _move_model_to_device(model, True, torch.device("cpu"))
+
+        self.assertEqual(model.embed_tokens.weight.device.type, "cpu")
+        self.assertIs(model.lm_head.weight, model.embed_tokens.weight)
+
+    def test_materialization_does_not_retie_managed_parameters(self) -> None:
+        """FSDP retains ownership of its registered parameter references."""
+        with torch.device("meta"):
+            model = _DeferredTiedModel()
+        _tie_model_weights_before_parallelism(model)
+        with patch(
+            "hyper_parallel.models._transformers.model_builder.get_hsdp_state",
+            return_value=object(),
+        ):
+            _move_model_to_device(model, True, torch.device("cpu"))
+
+        self.assertEqual(model.tie_calls, 1)
 
 
 if __name__ == "__main__":

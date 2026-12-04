@@ -226,7 +226,7 @@ def _prepare_attention_inputs(
             npu_mask = None if attention_mask is None else _npu_attention_mask(attention_mask)
         return query, key, value, "TND", npu_mask, sparse_mode
     if attention_mask is None and is_causal:
-        if sparse_mode in (2, 4):
+        if sparse_mode in (2, 3, 4):
             return query, key, value, "BNSD", _get_compressed_causal_mask(query.device), sparse_mode
         return query, key, value, "BNSD", _causal_attention_mask(query, key, sliding_window), 0
     if attention_mask is not None and attention_mask.ndim == 2:
@@ -287,11 +287,14 @@ def _prepare_attention_mask(
         if _prepare_padding_attention(context, sliding_window):
             return
     if not context.is_packed and context.attention_mask is None and is_causal:
+        requested_sparse_mode = context.sparse_mode
         context.sparse_mode = 0
         if compressible:
             if sliding_window is not None:
                 context.sparse_mode = 4
                 context.pre_tokens = sliding_window - 1
+            elif requested_sparse_mode == 3:
+                context.sparse_mode = 3
             elif context.query_length > _COMPRESSED_CAUSAL_MASK_SIZE:
                 context.sparse_mode = 2
     prepared = _prepare_attention_inputs(

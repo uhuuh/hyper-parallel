@@ -1,0 +1,146 @@
+accelerator:
+  cp_size: 1
+  ep_size: 1
+  loss_parallel: false
+  pp_size: 1
+  sequence_parallel: false
+  tp_size: 1
+activation_checkpoint:
+  mode: 'off'
+checkpoint:
+  checkpoint_dir: CHECKPOINTS
+  restore_from: null
+  save_ckpt: false
+  save_epochs: 0
+dataloader:
+  _target_: hyper_parallel.data.batching.FixedBatchDataLoader
+  collate_fn:
+    _target_: my.data.build_collator
+  data_rearrange_map: null
+  data_sharding: false
+  drop_last: true
+  get_batch:
+    _target_: hyper_parallel.data.batching.TextParallelBatch
+    attention_mode: dense
+    source_type: online
+  num_workers: 0
+  pin_memory: false
+  prefetch_factor: null
+  sampler_type: single
+  use_background_prefetcher: false
+dataset:
+  _target_: hyper_parallel.data.text.build_dataset.build_online_text_mapping_dataset
+  data_config:
+    create_attention_mask_in_dataloader: false
+    labels_are_shifted: true
+  data_path: DATA
+  data_transform:
+    _target_: my.data.FixedTokens
+    max_seq_len: 4096
+    token_path: TOKENS
+  model_assets:
+    chat_template: null
+    tokenizer:
+      _target_: hyper_parallel.data.text.build_tokenizer.AutoTokenizer.from_pretrained
+      local_files_only: true
+      pretrained_model_name_or_path: WEIGHTS
+      trust_remote_code: false
+      use_fast: true
+debug:
+  check_dataset: warn
+  check_nan_inf: false
+fsdp_config:
+  backward_prefetch_depth: 1
+  comm_fusion: false
+  dp_shard_size: 1
+  edp_shard_size: 1
+  forward_prefetch_depth: 1
+  mix_precision:
+    cast_forward_inputs: false
+    param_dtype: bfloat16
+    reduce_dtype: float32
+  replicate_params: []
+  requires_grad_sync: true
+  reshard_after_backward: true
+  reshard_after_forward: true
+lr_scheduler:
+  _target_: hyper_parallel.components.optim.MultiLRScheduler
+  lr_config:
+    lr: 3.0e-05
+    lr_warmup_steps: 1
+    min_lr: 0.0
+  lr_decay_style: cosine
+mixed_precision:
+  enabled: false
+model:
+  _target_: my.optimized_attention.build_model
+  attn_implementation: hp_bnsd3
+  config_path: WEIGHTS
+  expected_model_type: llama
+  load_pretrained: true
+  local_files_only: true
+  torch_dtype: bfloat16
+  validate_placement: false
+model_init_dtype: float32
+model_integration:
+  mode: 'off'
+optimizer:
+  _target_: hyper_parallel.components.optim.Muon
+  adamw_config:
+    adamw_betas:
+    - 0.9
+    - 0.999
+    adamw_eps: 1.0e-08
+    adamw_lr: 1.0e-05
+    adamw_weight_decay: 0.01
+  fp32_main_params: true
+  muon_config:
+    muon_lr: 3.0e-05
+    muon_momentum: 0.95
+    muon_nesterov: true
+    muon_ns_steps: 5
+    muon_ns_variant: asym5
+    muon_weight_decay: 0.0
+  no_decay_params:
+  - bias
+  - norm
+  - ln_
+plan_overrides:
+- match:
+  - model.layers.*.input_layernorm
+  - model.layers.*.post_attention_layernorm
+  - model.norm
+  replace:
+    kind: module
+    implementation:
+      _target_: hyper_parallel.components.modules.rms_norm.RMSNorm
+      round_before_scale: true
+- match: model.layers.*.mlp
+  replace:
+    kind: module
+    implementation:
+      _target_: my.triton_swiglu.SwiGLUMLP
+- match: model.layers.*.self_attn
+  replace:
+    kind: module
+    implementation:
+      _target_: my.rotary_kv_attention.RotaryKVAttention
+training:
+  backend: hccl
+  enable_full_determinism: false
+  eval_iters: 0
+  global_batch_size: 36
+  init_device: cpu
+  log_tflops: false
+  loss_aggregation: token_weighted
+  lr_scheduler_iters: 30
+  max_grad_norm: 1.0
+  micro_batch_size: 9
+  seed: 42
+  train_iters: 30
+  train_samples: null
+loss_fn:
+  _target_: hyper_parallel.components.losses.chunked_logits_ce.ChunkedLogitsCrossEntropyLoss
+  chunk_rows: 8192
+  labels_are_shifted: true
+  use_npu_fusion: true

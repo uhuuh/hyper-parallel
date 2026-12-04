@@ -414,7 +414,7 @@ class InputIdentityRecorder:
             "entries": self._entries,
         }
         rank_payloads = [local_payload]
-        if dist.is_available() and dist.is_initialized():
+        if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
             rank_payloads = [None] * dist.get_world_size()
             dist.all_gather_object(rank_payloads, local_payload)
         return {

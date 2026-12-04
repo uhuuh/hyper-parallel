@@ -312,6 +312,10 @@ def _move_model_to_device(
         return model
 
     model.to_empty(device=device)
+    # Module._apply allocates shared meta parameters once per owning module.
+    # FSDP owns its alias restoration; unwrapped models must restore theirs here.
+    if get_hsdp_state(model) is None:
+        _tie_model_weights_before_parallelism(model)
     return model
 
 
